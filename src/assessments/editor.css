@@ -48,9 +48,62 @@ body:has(.assessment-editor) .masthead-inner { width: min(100%, 930px); max-widt
 .assessment-paper-heading p { color: #454545; font-size: .77rem; }
 .assessment-paper-variant { font-size: 1rem; }
 .assessment-paper-tasks { display: grid; gap: 5px; margin: 8px 0 0; padding-inline-start: 1.4em; font-size: .96rem; }
-.assessment-paper-tasks li { padding-inline-start: .2em; min-width: 0; }
+.assessment-paper-tasks li { position: relative; padding-inline-start: .2em; min-width: 0; }
 .assessment-paper-tasks li::marker { font-weight: 650; }
 .assessment-paper-tasks .formula { vertical-align: baseline; }
+.assessment-paper-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px;
+  align-items: start;
+  border-radius: 6px;
+}
+.assessment-paper-grip {
+  display: grid;
+  min-width: 44px;
+  min-height: 48px;
+  place-items: center;
+  padding: 0;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #53647d;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+.assessment-paper-grip:focus-visible {
+  background: #edf3ff;
+  border-color: #b7c9eb;
+  color: var(--blue);
+}
+@media (hover: hover) {
+  .assessment-paper-grip:hover:not(:disabled) {
+    background: #edf3ff;
+    border-color: #b7c9eb;
+    color: var(--blue);
+    filter: none;
+  }
+}
+.assessment-grip-dots {
+  width: 12px;
+  height: 18px;
+  background: radial-gradient(circle, currentColor 1.4px, transparent 1.6px) 0 0 / 6px 6px;
+}
+.assessment-paper-tasks [data-dragging] .assessment-paper-row { background: #e8f0ff; }
+.assessment-paper-tasks [data-dragging] .assessment-paper-grip { cursor: grabbing; color: var(--blue); }
+.assessment-paper-tasks [data-drop]::after {
+  content: '';
+  position: absolute;
+  z-index: 1;
+  inset-inline: -1.35em 0;
+  height: 3px;
+  border-radius: 3px;
+  background: var(--blue);
+  pointer-events: none;
+}
+.assessment-paper-tasks [data-drop='before']::after { top: -4px; }
+.assessment-paper-tasks [data-drop='after']::after { bottom: -4px; }
 .assessment-paper-read {
   display: grid;
   width: 100%;
