@@ -3,6 +3,7 @@ import type { PilotApi } from '../pilot/api/client'
 import { ApiError, errorText } from '../pilot/api/errors'
 import { ConfirmDialog } from '../pilot/components/ConfirmDialog'
 import { MathText } from '../pilot/components/MathText'
+import { AssessmentPaperPanel } from './AssessmentPaperPanel'
 import { paperParts } from './paperText'
 import { ReplaceTaskDialog, type Replacement } from './ReplaceTaskDialog'
 import { usePaperDrag } from './usePaperDrag'
@@ -70,6 +71,8 @@ export function AssessmentEditor({ assessment, api, onChange, back }: {
   const [notice, setNotice] = useState('')
   const [conflict, setConflict] = useState(false)
   const [leave, setLeave] = useState(false)
+  const [paperEnabled, setPaperEnabled] = useState(false)
+  const [printMode, setPrintMode] = useState<'ordinary' | 'sheets'>('ordinary')
   const intent = useRef<{ payload: string; key: string } | null>(null)
 
   const variant = assessment.variants.find(item => item.id === variantId) ?? assessment.variants[0]
@@ -86,6 +89,14 @@ export function AssessmentEditor({ assessment, api, onChange, back }: {
   const reorderDisabled = locked || !!draft || shownTasks.length < 2
   const valid = !!draft && !!draft.condition.trim() && draft.condition.length <= 2000 && !!draft.answer.trim() &&
     draft.answer.length <= 1000 && draft.complete.condition && draft.complete.answer
+
+  useEffect(() => {
+    const request = new AbortController()
+    void api.assessmentPaperCapability(request.signal).then(result => {
+      if (!request.signal.aborted) setPaperEnabled(result.enabled)
+    }, () => { if (!request.signal.aborted) setPaperEnabled(false) })
+    return () => request.abort()
+  }, [api])
 
   function editFromPaper(id: string, startPart?: number) {
     const task = variant?.tasks.find(item => item.id === id)
@@ -228,14 +239,21 @@ export function AssessmentEditor({ assessment, api, onChange, back }: {
         <h1>{assessment.plan.title}</h1>
       </div>
       <div className="assessment-downloads" role="group" aria-label="Скачать документы">
-        <button className="primary" disabled={dirty || locked || !!drag.target} onClick={() => void download('student')}>
+        {(printMode === 'ordinary' || !paperEnabled) && <button className="primary" disabled={dirty || locked || !!drag.target} onClick={() => void download('student')}>
           {pending === 'student' ? 'Готовим файл…' : 'Скачать задания PDF'}
-        </button>
+        </button>}
         <button disabled={dirty || locked || !!drag.target} onClick={() => void download('key')}>
           {pending === 'key' ? 'Готовим файл…' : 'Скачать ответы PDF'}
         </button>
       </div>
     </div>
+
+    {paperEnabled && <div className="assessment-print-mode" role="group" aria-label="Формат печати">
+      <button type="button" aria-pressed={printMode === 'ordinary'} onClick={() => setPrintMode('ordinary')}>Обычный PDF</button>
+      <button type="button" aria-pressed={printMode === 'sheets'} onClick={() => setPrintMode('sheets')}>Бланки с кодами</button>
+    </div>}
+    {paperEnabled && printMode === 'sheets' && <AssessmentPaperPanel assessment={assessment}
+      api={api} locked={dirty || locked || !!drag.target} saveFile={saveFile} />}
 
     {error && <div className="notice danger" role="alert">
       <p>{error}</p>

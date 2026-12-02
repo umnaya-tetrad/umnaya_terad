@@ -5,7 +5,7 @@ import type {
 import { ApiError } from './errors'
 import type {
   Assessment, AssessmentCreateRequest, AssessmentDocument, AssessmentPlanPreview, AssessmentPlanRequest,
-  AssessmentSample, AssessmentSummary, AssessmentTopic,
+  AssessmentSample, AssessmentSummary, AssessmentTopic, PrintRun, PrintRunSummary,
 } from '../../assessments/types'
 
 type Payload = AnalysisTarget | InputTarget | PhotoOrder | ReviewWrite | Submit | Title | VersionCreate
@@ -134,6 +134,63 @@ export class PilotApi {
   async getAssessmentPdf(id: string, document: AssessmentDocument, revision: number) {
     const response = await this.request(`${path('assessments', id)}/pdf/${document}?revision=${revision}`)
     return response.blob()
+  }
+
+  assessmentPaperCapability(signal?: AbortSignal) {
+    return this.json<{ enabled: boolean }>(`${assessments}/print/capability`, { signal })
+  }
+
+  listAssessmentPrintRuns(id: string, signal?: AbortSignal) {
+    return this.json<PrintRunSummary[]>(`${path('assessments', id)}/print-runs`, { signal })
+  }
+
+  getAssessmentPrintRun(id: string, run: string, signal?: AbortSignal) {
+    return this.json<PrintRun>(`${path('assessments', id)}/print-runs/${encodeURIComponent(run)}`, { signal })
+  }
+
+  createAssessmentPrintRun(id: string, body: { copies: number; spares: number }, revision: number, key: string) {
+    return this.json<{ id: string }>(`${path('assessments', id)}/print-runs`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'If-Match': `"${revision}"`, 'Idempotency-Key': key },
+      body: JSON.stringify(body),
+    })
+  }
+
+  async assessmentPaperPdf(id: string, run: string, part: 'main' | 'spares') {
+    return (await this.request(`${path('assessments', id)}/print-runs/${encodeURIComponent(run)}/pdf?part=${part}`)).blob()
+  }
+
+  async addAssessmentSpares(id: string, run: string, count: number, key: string) {
+    const response = await this.request(`${path('assessments', id)}/print-runs/${encodeURIComponent(run)}/spares`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
+      body: JSON.stringify({ count }),
+    })
+    return response.blob()
+  }
+
+  uploadAssessmentPapers(id: string, run: string, files: File[]) {
+    const body = new FormData()
+    files.forEach(file => body.append('files', file))
+    return this.json<{ matched_qr: number; needs_review: number; duplicates: number }>(
+      `${path('assessments', id)}/print-runs/${encodeURIComponent(run)}/scans`, { method: 'POST', body },
+    )
+  }
+
+  async correctAssessmentPaper(id: string, run: string, scan: string, body: {
+    page_code?: string; student_code: string; task_number?: number; continuation_number?: number
+  }) {
+    await this.request(`${path('assessments', id)}/print-runs/${encodeURIComponent(run)}/scans/${encodeURIComponent(scan)}`, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    })
+  }
+
+  async deleteAssessmentPaper(id: string, run: string, scan: string) {
+    await this.request(`${path('assessments', id)}/print-runs/${encodeURIComponent(run)}/scans/${encodeURIComponent(scan)}`, {
+      method: 'DELETE',
+    })
+  }
+
+  async reviewAssessmentPapers(id: string, run: string) {
+    await this.request(`${path('assessments', id)}/print-runs/${encodeURIComponent(run)}/review`, { method: 'POST' })
   }
 
   private assessmentMutation(url: string, method: 'POST' | 'PATCH' | 'PUT', body: object, key: string, revision?: number) {

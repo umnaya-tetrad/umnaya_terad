@@ -45,3 +45,30 @@ export type AssessmentSummary = {
 }
 export type AssessmentDocument = 'student' | 'key'
 export type AssessmentSample = { sample: SampleTask[]; warnings: string[] }
+
+export type PrintRunSummary = {
+  id: string; source_revision: number; copies: number; has_spares: boolean; created_at: string
+}
+export type PaperScan = {
+  id: string; page_id: string | null; short_code: string | null; copy_number: number | null
+  variant_number: number | null; page_number: number | null; student_code: string | null; task_number: number | null; continuation_number: number | null
+  status: 'queued' | 'processing' | 'matched' | 'needs_review'; reason: string | null
+}
+type PaperReview = {
+  page_id: string; status: 'waiting' | 'queued' | 'processing' | 'ready' | 'failed'; reason: string | null
+  report: {
+    message: string
+    tasks: {
+      task_id: string; result: 'all_steps_correct' | 'first_error_found' | 'not_assessed'
+      completeness: 'complete' | 'incomplete' | 'unknown'; completeness_note: string; uncheckable_reason: string
+      first_error: { wrong_latex: string; rule: string; explanation: string; corrected_latex: string } | null
+    }[]
+  } | null
+}
+export type PrintRun = {
+  id: string; source_revision: number; has_spares: boolean; student_codes: string[]; scans: PaperScan[]
+  copies: {
+    number: number; variant: number; student_code: string | null; pages: number; received: number; continuations: number
+    state: 'assembled' | 'incomplete' | 'conflict'; reviews: PaperReview[]
+  }[]
+}

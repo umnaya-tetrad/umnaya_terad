@@ -1,0 +1,12 @@
+.assessment-print-mode { display: flex; flex-wrap: wrap; gap: 8px; }
+.assessment-print-mode button[aria-pressed='true'] { color: var(--blue); background: #e8f0ff; border-color: var(--blue); }
+.assessment-print-numbers { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.assessment-paper-panel h2 { font-size: 1.18rem; }
+.assessment-paper-panel details { padding: 10px 12px; border: 1px solid var(--line); border-radius: 7px; background: var(--cream); }
+.assessment-paper-panel summary { font-weight: 700; min-height: 34px; cursor: pointer; }
+.assessment-student-codes { list-style: none; display: flex; flex-wrap: wrap; gap: 8px; padding: 0; }
+.assessment-student-codes li { background: white; border: 1px solid var(--line); border-radius: 4px; padding: 4px 12px; font-variant-numeric: tabular-nums; }
+.assessment-paper-results li { display: grid; gap: 6px; border: 1px solid var(--line); border-radius: 6px; padding: 10px; background: white; }
+.assessment-scan-editor img { display: block; max-width: 100%; max-height: 330px; object-fit: contain; }
+.assessment-paper-review { display: grid; gap: 5px; background: #edf3ff; border-radius: 5px; padding: 9px; }
+.assessment-paper-review > div + div { border-top: 1px solid var(--line); padding-top: 6px; }
