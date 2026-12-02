@@ -21,6 +21,7 @@ from reportlab.platypus import (
     Paragraph,
     SimpleDocTemplate,
     Spacer,
+    Table,
 )
 from svglib.svglib import svg2rlg
 
@@ -36,6 +37,8 @@ MATH_DELIMITERS = re.compile(
     r"\$\$(.+?)\$\$|\$(.+?)\$|\\\((.+?)\\\)|\\\[(.+?)\\\]",
     re.DOTALL,
 )
+EQUATION_ONLY = re.compile(r"Решите уравнение\s+\$([^$]+)\$\.?")
+FORMULA_ONLY = re.compile(r"\$([^$]+)\$\.?")
 logger = logging.getLogger(__name__)
 
 # SVG 1 uses references understood by our vector PDF converter.
@@ -103,6 +106,20 @@ def _task_flowables(number: int, text: str, style: ParagraphStyle) -> list:
     return items
 
 
+def _compact_row(number: int, latex: str, style: ParagraphStyle) -> Table:
+    return Table(
+        [[_paragraph(f"{number}.", style), _formula_flowable(latex, style)]],
+        colWidths=[26, A4[0] - 2 * MARGIN - 40],
+        hAlign="LEFT",
+        style=[
+            ("LEFTPADDING", (0, 0), (-1, -1), 0),
+            ("TOPPADDING", (0, 0), (-1, -1), 0),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ],
+    )
+
+
 def render_pdf(assessment: Assessment, document: PdfDocument) -> bytes:
     _register_fonts()
     output = BytesIO()
@@ -122,10 +139,13 @@ def render_pdf(assessment: Assessment, document: PdfDocument) -> bytes:
     heading = ParagraphStyle("assessment-variant", fontName=BOLD_FONT, fontSize=15, leading=19, spaceAfter=10)
     body = ParagraphStyle("assessment-task", fontName=FONT, fontSize=13, leading=18, spaceAfter=3)
     key_body = ParagraphStyle("assessment-answer", parent=body, fontSize=11, leading=15)
+    compact_body = ParagraphStyle("assessment-compact", parent=body, fontSize=12, leading=15)
     story = []
     if document == "key":
         story.append(_paragraph(f"Ответы · {assessment.plan.title}", title))
     for variant in assessment.variants:
+        compact_formulas = None
+        compact_style = key_body
         if document == "student":
             if story:
                 story.append(PageBreak())
@@ -136,12 +156,26 @@ def render_pdf(assessment: Assessment, document: PdfDocument) -> bytes:
                     subtitle,
                 ),
             ])
+            if len(variant.tasks) >= 16:
+                matches = [EQUATION_ONLY.fullmatch(task.condition.strip()) for task in variant.tasks]
+                if all(matches):
+                    compact_formulas = [match[1] for match in matches]
+                    compact_style = compact_body
+        else:
+            matches = [FORMULA_ONLY.fullmatch(task.answer.strip()) for task in variant.tasks]
+            if all(matches):
+                compact_formulas = [match[1] for match in matches]
         for number, task in enumerate(variant.tasks, start=1):
-            group = _task_flowables(
-                number,
-                task.condition if document == "student" else task.answer,
-                body if document == "student" else key_body,
-            )
+            if compact_formulas is None:
+                group = _task_flowables(
+                    number,
+                    task.condition if document == "student" else task.answer,
+                    body if document == "student" else key_body,
+                )
+            else:
+                group = [_compact_row(number, compact_formulas[number - 1], compact_style)]
+                if number == 1 and document == "student":
+                    group.insert(0, _paragraph("Решите уравнения", body))
             if number == 1:
                 group.insert(0, _paragraph(f"Вариант {variant.number}", heading))
             story.append(KeepTogether(group))

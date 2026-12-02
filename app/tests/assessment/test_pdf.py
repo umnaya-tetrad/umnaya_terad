@@ -69,3 +69,21 @@ def test_incomplete_formula_uses_safe_text_and_preserves_export(assessment):
     assert r"\frac{1}" in reader.pages[0].extract_text()
     assert "Решите систему" in reader.pages[0].extract_text()
     assert len(reader.pages) == 15
+
+
+def test_twenty_equations_fit_a4_with_one_instruction_per_variant(assessment):
+    assessment.variants = assessment.variants[:2]
+    for variant in assessment.variants:
+        variant.tasks = [
+            SimpleNamespace(condition=rf"Решите уравнение $\frac{{x}}{{3}} + {n} = 4$.", answer=f"$x={12 - 3*n}$")
+            for n in range(20)
+        ]
+    reader = _read(assessment, "student")
+    assert len(reader.pages) == 2
+    for page in reader.pages:
+        text = page.extract_text()
+        assert text.count("Решите уравнения") == 1
+        assert "20." in text
+    key = _read(assessment, "key")
+    assert len(key.pages) <= 2
+    assert "Решите" not in "\n".join(page.extract_text() for page in key.pages)
