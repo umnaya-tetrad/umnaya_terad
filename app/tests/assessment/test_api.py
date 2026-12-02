@@ -16,12 +16,13 @@ from pilot.domain.errors import install_error_handlers
 from pilot.domain.migrate import migrate
 from pilot.domain.services import create_services
 from pilot.router import router
-from tests.pilot.conftest import pg_factory
+from tests.pilot import conftest as pilot_test_fixtures
 
 
 ORIGIN = "http://localhost"
 BASE = "/api/assessments"
 PASSWORD = "synthetic-assessment-password"
+pg_factory = pilot_test_fixtures.pg_factory
 TOPIC_REQUEST = {
     "grade": 8, "topic_text": "квадратное уравнение",
     "difficulty": "advanced", "duration_minutes": 40,
