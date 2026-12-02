@@ -110,7 +110,7 @@ async def _replay(
     if recorded["assessment_id"] is None:
         raise DomainError(
             409, "assessment_generation_unconfirmed",
-            "Предыдущая попытка не сохранила комплект. Для нового запуска подтвердите создание еще раз.",
+            "Предыдущая попытка не сохранила изменения. Подтвердите новый запрос, чтобы попробовать еще раз.",
         )
     return await _select(connection, context.actor, recorded["assessment_id"])
 
@@ -193,20 +193,65 @@ async def update_assessment(
         if replay is not None:
             return replay
         assessment = await _select(connection, context.actor, assessment_id, lock=True)
-        if context.expected_revision != assessment.revision:
-            raise DomainError(
-                409, "revision_conflict", "Работа уже обновилась. Откройте свежую версию.",
-                assessment.revision,
-            )
+        _check_revision(assessment, context)
         plan, variants = await run_in_threadpool(change, assessment)
-        row = await connection.fetchrow(
-            """
-            UPDATE assessment_sets
-            SET plan=$3::jsonb, variants=$4::jsonb, revision=revision+1, updated_at=NOW()
-            WHERE owner_id=$1 AND id=$2
-            RETURNING *
-            """,
-            context.actor.user_id, assessment_id, plan.model_dump_json(), _variants_json(variants),
-        )
+        updated = await _save_update(connection, context.actor, assessment_id, plan, variants)
         await _record(connection, context, digest, assessment_id)
-        return _read(row)
+        return updated
+
+
+def _check_revision(assessment: Assessment, context: MutationContext) -> None:
+    if context.expected_revision != assessment.revision:
+        raise DomainError(
+            409, "revision_conflict", "Работа уже обновилась. Откройте свежую версию.",
+            assessment.revision,
+        )
+
+
+async def _save_update(connection, actor: Actor, assessment_id: UUID, plan: Plan, variants: list[Variant]) -> Assessment:
+    row = await connection.fetchrow(
+        """
+        UPDATE assessment_sets
+        SET plan=$3::jsonb, variants=$4::jsonb, revision=revision+1, updated_at=NOW()
+        WHERE owner_id=$1 AND id=$2
+        RETURNING *
+        """,
+        actor.user_id, assessment_id, plan.model_dump_json(), _variants_json(variants),
+    )
+    return _read(row)
+
+
+async def update_assessment_with_generation(
+    pool: asyncpg.Pool, context: MutationContext, assessment_id: UUID, payload: dict,
+    generate: Callable[[Assessment, Callable[[], Awaitable[None]]], Awaitable[list[Variant]]],
+) -> Assessment:
+    require_teacher(context.actor)
+    digest = fingerprint({
+        "operation": "replace_with_generation", "assessment_id": str(assessment_id),
+        "revision": context.expected_revision, "payload": payload,
+    })
+    lock_key = _lock_key(context)
+    async with pool.acquire() as connection:
+        await connection.execute("SELECT pg_advisory_lock(hashtextextended($1, 0))", lock_key)
+        try:
+            replay = await _replay(connection, context, digest)
+            if replay is not None:
+                return replay
+            assessment = await _select(connection, context.actor, assessment_id)
+            _check_revision(assessment, context)
+
+            async def reserve_paid_attempt() -> None:
+                await _record(connection, context, digest, None)
+
+            variants = await generate(assessment, reserve_paid_attempt)
+            async with connection.transaction():
+                latest = await _select(connection, context.actor, assessment_id, lock=True)
+                _check_revision(latest, context)
+                updated = await _save_update(connection, context.actor, assessment_id, latest.plan, variants)
+                await connection.execute(
+                    "UPDATE assessment_requests SET assessment_id=$3 WHERE owner_id=$1 AND request_key=$2",
+                    context.actor.user_id, context.idempotency_key, assessment_id,
+                )
+            return updated
+        finally:
+            await connection.execute("SELECT pg_advisory_unlock(hashtextextended($1, 0))", lock_key)

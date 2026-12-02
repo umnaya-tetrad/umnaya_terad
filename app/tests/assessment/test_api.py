@@ -312,6 +312,106 @@ async def test_edits_replacement_reorder_and_revisions(api):
         assert (await teacher.get(resource)).json() == reordered
 
 
+async def test_instructed_replacement_updates_keys_and_selected_scope(api):
+    app, _ = api
+    service = app.state.pilot_services
+    service.settings = service.settings.model_copy(update={
+        "assessment_polza_enabled": True, "polza_api_key": "fixture-key",
+    })
+    calls = []
+
+    def provider(request):
+        wire = json.loads(request.content)
+        assert wire["model"] == "deepseek/deepseek-v4.1-flash"
+        data = json.loads(wire["messages"][1]["content"])
+        assert data["operation"] == "replace_task"
+        calls.append(data)
+        offset = 30 if data["instruction"] == "Замените во всех вариантах" else 10
+        items = [{
+            "id": slot["id"], "mode": "ready",
+            "condition": f"Решите неравенство $x > {offset + slot['variant_number']}$.",
+            "answer": [rf"$({offset + slot['variant_number']};+\infty)$"],
+        } for slot in data["slots"]]
+        if data["instruction"] == "Неполный ответ":
+            items.pop()
+        if data["instruction"] == "Замените во всех вариантах" and "Во всех записях используй mode=ready" not in wire["messages"][0]["content"]:
+            items[-1] = {
+                "id": items[-1]["id"], "mode": "template", "template_id": "unavailable", "givens": {},
+            }
+        return httpx.Response(200, json={
+            "choices": [{"message": {"content": json.dumps({"items": items})}, "finish_reason": "stop"}],
+        })
+
+    service.http_transport = httpx.MockTransport(provider)
+    async with _client(app) as teacher, _client(app) as other:
+        await _login(teacher)
+        await _login(other, "assessment_teacher_b")
+        _, body = await _approve(teacher)
+        created = (await teacher.post(BASE, headers=_headers(), json={**body, "variant_count": 3})).json()
+        first = created["variants"][0]
+        resource = f"{BASE}/{created['id']}"
+        endpoint = f"{resource}/variants/{first['id']}/tasks/{first['tasks'][0]['id']}/replace"
+        one = {"instruction": "  Добавьте неравенство  ", "scope": "variant"}
+        assert (await other.post(endpoint, headers=_headers(1), json=one)).status_code == 404
+        assert (await teacher.post(endpoint, headers=_headers(1), json={**one, "instruction": " "})).status_code == 422
+        assert calls == []
+        headers = _headers(1)
+        reply = await teacher.post(endpoint, headers=headers, json=one)
+        assert reply.status_code == 200, reply.text
+        assert reply.headers["ETag"] == '"2"'
+        single = reply.json()
+        assert single["variants"][1:] == created["variants"][1:]
+        assert single["variants"][0]["tasks"][1:] == first["tasks"][1:]
+        assert single["variants"][0]["tasks"][0]["answer"] == r"$(11;+\infty)$"
+        assert (await teacher.post(endpoint, headers=headers, json=one)).json() == single
+        assert len(calls) == 1 and calls[0]["instruction"] == "Добавьте неравенство"
+
+        all_variants = {"instruction": "Замените во всех вариантах", "scope": "all"}
+        pending_headers = _headers(2)
+        failed_body = {**all_variants, "instruction": "Неполный ответ"}
+        incomplete = await teacher.post(endpoint, headers=pending_headers, json=failed_body)
+        assert incomplete.status_code == 503
+        assert (await teacher.get(resource)).json() == single
+        repeated = await teacher.post(endpoint, headers=pending_headers, json=failed_body)
+        assert repeated.json()["error"]["code"] == "assessment_generation_unconfirmed"
+        assert len(calls) == 2
+        assert (await teacher.post(endpoint, headers=_headers(1), json=all_variants)).status_code == 409
+        assert len(calls) == 2
+
+        reply = await teacher.post(endpoint, headers=_headers(2), json=all_variants)
+        assert reply.status_code == 200, reply.text
+        assert reply.headers["ETag"] == '"3"'
+        assert [len(call["slots"]) for call in calls[-2:]] == [3, 1]
+        for before, after in zip(single["variants"], reply.json()["variants"], strict=True):
+            task = after["tasks"][0]
+            value = 30 + after["number"]
+            assert task["id"] == before["tasks"][0]["id"]
+            assert task["position_id"] == before["tasks"][0]["position_id"]
+            assert task["condition"] == f"Решите неравенство $x > {value}$."
+            assert task["answer"] == rf"$({value};+\infty)$"
+            assert after["tasks"][1:] == before["tasks"][1:]
+
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def slower_provider(request):
+            started.set()
+            await release.wait()
+            return provider(request)
+
+        service.http_transport = httpx.MockTransport(slower_provider)
+        pending = asyncio.create_task(teacher.post(endpoint, headers=_headers(3), json=one))
+        try:
+            await asyncio.wait_for(started.wait(), timeout=5)
+            manual_edit = await teacher.patch(endpoint.removesuffix("/replace"), headers=_headers(3),
+                                              json={"condition": "Решите $x-8=0$.", "answer": "$x=8$"})
+            assert manual_edit.status_code == 200
+        finally:
+            release.set()
+        assert (await pending).json()["error"]["code"] == "revision_conflict"
+        assert (await teacher.get(resource)).json() == manual_edit.json()
+
+
 async def test_migration_adds_tables_without_modifying_existing_accounts(pg_factory, tmp_path):
     pool = await pg_factory()
     source = Path(__file__).resolve().parents[2] / "migrations"

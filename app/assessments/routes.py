@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Response
@@ -21,6 +21,7 @@ from .planner import build_plan, catalog
 from .repository import Assessment, AssessmentSummary, require_teacher
 from .sample_generation import generate_sample
 from .sample_upload import router as sample_upload_router
+from .task_replacement import replace_tasks
 
 
 router = APIRouter(prefix="/assessments")
@@ -56,6 +57,13 @@ class OrderBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     position_ids: list[PositionId] = Field(min_length=1, max_length=20)
+
+
+class ReplaceBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    instruction: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
+    scope: Literal["variant", "all"]
 
 
 def _plan(request: PlanRequest) -> Plan:
@@ -189,7 +197,30 @@ async def edit(
 async def replace(
     assessment_id: UUID, variant_id: UUID, task_id: UUID,
     response: Response, svc: Service, ctx: UpdateContext,
+    body: ReplaceBody | None = None,
 ) -> Assessment:
+    payload = {"variant_id": str(variant_id), "task_id": str(task_id)}
+    if body is not None:
+        async def generate(assessment: Assessment, reserve_paid_attempt: Callable[[], Awaitable[None]]) -> list[Variant]:
+            task = _locate(assessment, variant_id, task_id)
+            if not svc.settings.assessment_polza_enabled:
+                raise DomainError(503, "assessment_generation_unavailable", "Замена через ИИ пока недоступна.")
+            try:
+                config = AssessmentProviderConfig(api_key=svc.settings.polza_api_key, base_url=svc.settings.polza_base_url)
+            except ValueError:
+                raise DomainError(503, "assessment_generation_unavailable", "Замена через ИИ пока недоступна.") from None
+            position = next(item for item in assessment.plan.positions if item.id == task.position_id)
+            await reserve_paid_attempt()
+            return await replace_tasks(
+                assessment.variants, task, str(variant_id), body.instruction, body.scope,
+                grade=assessment.plan.request.grade, skill=position.skill, difficulty=position.difficulty,
+                config=config, transport=svc.http_transport,
+            )
+
+        return _versioned(response, await repository.update_assessment_with_generation(
+            svc.pool, ctx, assessment_id, {**payload, **body.model_dump()}, generate,
+        ))
+
     def change(assessment: Assessment) -> tuple[Plan, list[Variant]]:
         _locate(assessment, variant_id, task_id)
         if assessment.plan.request.sample is not None:
@@ -202,7 +233,6 @@ async def replace(
             raise DomainError(409, "replacement_unavailable", str(error)) from None
         return _with_task(assessment, variant_id, replacement)
 
-    payload = {"variant_id": str(variant_id), "task_id": str(task_id)}
     return _versioned(response, await repository.update_assessment(
         svc.pool, ctx, assessment_id, "replace", payload, change,
     ))
