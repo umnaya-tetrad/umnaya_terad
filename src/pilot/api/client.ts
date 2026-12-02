@@ -3,12 +3,17 @@ import type {
   PhotoOrder, ReviewWrite, Session, StaffCheck, StaffChecks, Submit, Summary, SummaryHistory, Title, VersionCreate,
 } from './contract'
 import { ApiError } from './errors'
+import type {
+  Assessment, AssessmentCreateRequest, AssessmentDocument, AssessmentPlanPreview, AssessmentPlanRequest,
+  AssessmentSample, AssessmentSummary, AssessmentTopic,
+} from '../../assessments/types'
 
 type Payload = AnalysisTarget | InputTarget | PhotoOrder | ReviewWrite | Submit | Title | VersionCreate
 export type Action = { method: 'POST' | 'PATCH' | 'DELETE' | 'PUT'; path: string; body?: Payload | File }
 export type Guard = { key: string; revision: number | null }
 
 const checks = '/checks'
+const assessments = '/assessments'
 const path = (root: string, id: string) => `/${root}/${encodeURIComponent(id)}`
 const check = (id: string) => path('checks', id)
 const notebook = (id: string) => path('notebooks', id)
@@ -83,6 +88,54 @@ export class PilotApi {
   getSession(signal?: AbortSignal) { return this.json<Session>('/auth/session', { signal }, true) }
 
   async logout() { await this.request('/auth/logout', { method: 'POST' }) }
+
+  listAssessmentTopics(signal?: AbortSignal) {
+    return this.json<AssessmentTopic[]>(`${assessments}/catalog`, { signal })
+  }
+
+  listAssessments(signal?: AbortSignal) { return this.json<AssessmentSummary[]>(assessments, { signal }) }
+
+  getAssessment(id: string, signal?: AbortSignal) {
+    return this.json<Assessment>(path('assessments', id), { signal })
+  }
+
+  planAssessment(body: AssessmentPlanRequest) {
+    return this.json<AssessmentPlanPreview>(`${assessments}/plan`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    })
+  }
+
+  createAssessment(body: AssessmentCreateRequest, key: string) {
+    return this.assessmentMutation(assessments, 'POST', body, key)
+  }
+
+  extractAssessmentSample(files: File[], key: string) {
+    const body = new FormData()
+    files.forEach(file => body.append('files', file))
+    return this.json<AssessmentSample>(`${assessments}/sample/extract`, {
+      method: 'POST', headers: { 'Idempotency-Key': key }, body,
+    })
+  }
+
+  editAssessmentTask(id: string, variantId: string, taskId: string, body: { condition: string; answer: string }, revision: number, key: string) {
+    const taskPath = `${path('assessments', id)}/variants/${encodeURIComponent(variantId)}/tasks/${encodeURIComponent(taskId)}`
+    return this.assessmentMutation(taskPath, 'PATCH', body, key, revision)
+  }
+
+  reorderAssessment(id: string, positionIds: string[], revision: number, key: string) {
+    return this.assessmentMutation(`${path('assessments', id)}/order`, 'PUT', { position_ids: positionIds }, key, revision)
+  }
+
+  async getAssessmentPdf(id: string, document: AssessmentDocument, revision: number) {
+    const response = await this.request(`${path('assessments', id)}/pdf/${document}?revision=${revision}`)
+    return response.blob()
+  }
+
+  private assessmentMutation(url: string, method: 'POST' | 'PATCH' | 'PUT', body: object, key: string, revision?: number) {
+    const headers = new Headers({ 'Content-Type': 'application/json', 'Idempotency-Key': key })
+    if (revision !== undefined) headers.set('If-Match', `"${revision}"`)
+    return this.json<Assessment>(url, { method, headers, body: JSON.stringify(body) })
+  }
 
   listChecks(cursor?: string, signal?: AbortSignal) {
     const params = new URLSearchParams({ limit: '30' })

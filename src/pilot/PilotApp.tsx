@@ -15,14 +15,23 @@ import type { PhotoUploadQueue } from './uploads/queue'
 import { UploadStatus } from './uploads/UploadStatus'
 
 const WorkbenchToolbar = WORKBENCH_ENABLED ? lazy(() => import('./dev/WorkbenchToolbar')) : undefined
+const AssessmentWorkspace = lazy(() => import('../assessments/AssessmentWorkspace'))
 
 function readCheck() {
   const id = new URLSearchParams(location.search).get('check')
   return id && /^[\da-f-]{36}$/i.test(id) ? id : null
 }
 
+function readAssessment(): string | null | undefined {
+  const params = new URLSearchParams(location.search)
+  const id = params.get('assessment')
+  if (id && /^[\da-f-]{36}$/i.test(id)) return id
+  return params.has('assessments') ? null : undefined
+}
+
 function TeacherApp({ api, intents, telemetry, uploads }: { api: PilotApi; intents: Intents; telemetry: Telemetry; uploads: PhotoUploadQueue }) {
   const [id, setId] = useState(readCheck)
+  const [assessmentId, setAssessmentId] = useState(readAssessment)
   const [newCheck, setNewCheck] = useState(false)
   const [setup, setSetup] = useState(false)
   const [workbenchView, setWorkbenchView] = useState(() => readWorkbenchView(location.search))
@@ -32,7 +41,7 @@ function TeacherApp({ api, intents, telemetry, uploads }: { api: PilotApi; inten
 
   useEffect(() => {
     const update = () => {
-      setSetup(false); setNewCheck(false); setId(readCheck())
+      setSetup(false); setNewCheck(false); setId(readCheck()); setAssessmentId(readAssessment())
       if (WORKBENCH_ENABLED) { setWorkbenchView(readWorkbenchView(location.search)); setWorkbenchKey(value => value + 1) }
     }
     window.addEventListener('popstate', update)
@@ -43,6 +52,8 @@ function TeacherApp({ api, intents, telemetry, uploads }: { api: PilotApi; inten
     const url = new URL(location.href)
     if (checkId) url.searchParams.set('check', checkId)
     else url.searchParams.delete('check')
+    url.searchParams.delete('assessments')
+    url.searchParams.delete('assessment')
     if (WORKBENCH_ENABLED) {
       for (const key of ['ux_view', 'ux_task', 'ux_notebook']) url.searchParams.delete(key)
       setWorkbenchView(undefined)
@@ -52,11 +63,24 @@ function TeacherApp({ api, intents, telemetry, uploads }: { api: PilotApi; inten
     setId(checkId)
     setSetup(createFirstNotebook)
     setNewCheck(false)
+    setAssessmentId(undefined)
+  }
+
+  function navigateAssessment(next: string | null) {
+    const url = new URL(location.href)
+    for (const key of ['check', 'ux_view', 'ux_task', 'ux_notebook', 'assessment', 'assessments']) url.searchParams.delete(key)
+    if (next) url.searchParams.set('assessment', next)
+    else url.searchParams.set('assessments', '1')
+    history.pushState(null, '', url)
+    setId(null); setSetup(false); setNewCheck(false); setAssessmentId(next)
+    window.scrollTo(0, 0)
   }
 
   function openWorkbench(checkId: string, view: WorkbenchView) {
     if (!WORKBENCH_ENABLED) return
     const url = new URL(location.href)
+    url.searchParams.delete('assessments')
+    url.searchParams.delete('assessment')
     url.searchParams.set('check', checkId)
     url.searchParams.set('ux_view', view.page)
     for (const [key, value] of [['ux_task', view.task], ['ux_notebook', view.notebook]] as const) {
@@ -64,14 +88,18 @@ function TeacherApp({ api, intents, telemetry, uploads }: { api: PilotApi; inten
       else url.searchParams.delete(key)
     }
     history.pushState(null, '', url)
-    setSetup(false); setNewCheck(false); setId(checkId); setWorkbenchView(view); setWorkbenchKey(value => value + 1)
+    setSetup(false); setNewCheck(false); setId(checkId); setWorkbenchView(view); setWorkbenchKey(value => value + 1); setAssessmentId(undefined)
   }
 
-  const content = id ? <CheckWorkspace key={id + (WORKBENCH_ENABLED ? `:${workbenchKey}` : '')} id={id} api={api} intents={intents} uploads={uploads} setup={setup}
+  const content = assessmentId !== undefined
+    ? <Suspense fallback={<p role="status">Открываем контрольные работы…</p>}>
+      <AssessmentWorkspace api={api} assessmentId={assessmentId} open={navigateAssessment} back={() => navigate(null)} />
+    </Suspense>
+    : id ? <CheckWorkspace key={id + (WORKBENCH_ENABLED ? `:${workbenchKey}` : '')} id={id} api={api} intents={intents} uploads={uploads} setup={setup}
     initialWorkbenchView={workbenchView} workbenchContext={WORKBENCH_ENABLED ? setWorkbenchNotebook : undefined}
     done={() => navigate(null)} deleted={() => navigate(null, false, true)} emit={(...args) => telemetry.track(...args)} />
     : newCheck ? <NewCheckScreen intents={intents} open={checkId => navigate(checkId, true)} back={() => setNewCheck(false)} />
-      : <ChecksScreen api={api} open={item => navigate(item.id)} create={() => setNewCheck(true)} />
+      : <ChecksScreen api={api} open={item => navigate(item.id)} create={() => setNewCheck(true)} assessments={() => navigateAssessment(null)} />
   return <>
     <UploadStatus queue={uploads} compact open={checkId => navigate(checkId)} />
     {WorkbenchToolbar && <Suspense fallback={null}><WorkbenchToolbar api={api} intents={intents} currentId={id}

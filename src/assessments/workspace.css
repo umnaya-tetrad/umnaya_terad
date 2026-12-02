@@ -1,0 +1,98 @@
+.assessment-workspace { min-width: 0; }
+.assessment-hero {
+  display: grid;
+  gap: 8px;
+  border-left: 5px solid var(--blue);
+  background-color: #edf3ff;
+  background-image:
+    linear-gradient(rgb(36 86 179 / 8%) 1px, transparent 1px),
+    linear-gradient(90deg, rgb(36 86 179 / 8%) 1px, transparent 1px);
+  background-size: 19px 19px;
+}
+.assessment-hero h1 { font-size: clamp(1.55rem, 3.8vw, 2rem); letter-spacing: -.025em; }
+.assessment-hero p { color: #333e51; }
+.assessment-form { gap: 18px; }
+.assessment-form[hidden] { display: none; }
+.assessment-modes, .assessment-fields { display: grid; gap: 12px; align-items: start; }
+.assessment-modes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.assessment-modes button { display: grid; gap: 3px; text-align: left; height: 100%; }
+.assessment-modes button span { font-size: .83rem; font-weight: 400; }
+.assessment-modes button[aria-pressed='true'] {
+  background: #e8f0ff;
+  border-color: var(--blue);
+  color: #153775;
+  box-shadow: 2px 2px 0 var(--blue);
+}
+.assessment-fields--source { grid-template-columns: minmax(110px, .75fr) minmax(0, 2fr); }
+.assessment-fields--settings { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.assessment-workspace select {
+  min-height: 48px;
+  width: 100%;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 2px solid var(--line);
+  border-radius: 7px;
+  background: white;
+  color: var(--ink);
+  font: inherit;
+  font-weight: 400;
+}
+.assessment-count { display: grid; align-items: end; gap: 10px; }
+.assessment-checkbox { display: flex; align-items: center; gap: 10px; min-height: 44px; }
+.assessment-checkbox input { width: 20px; height: 20px; flex: 0 0 20px; accent-color: var(--blue); }
+.assessment-fit { width: fit-content; max-width: 100%; }
+.assessment-heading-stack { display: grid; gap: 3px; }
+.assessment-sample { padding: 14px; border: 1px solid var(--line); border-radius: 8px; background: #f8f3e4; }
+.assessment-upload { padding: 12px; border: 2px dashed #7b8faf; border-radius: 8px; background: #f4f7ff; }
+.assessment-file-label {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-height: 48px;
+  width: fit-content;
+  max-width: 100%;
+  padding: 8px 14px;
+  border: 2px solid var(--ink);
+  border-radius: 8px;
+  background: var(--surface);
+  cursor: pointer;
+}
+.assessment-file-label:focus-within { outline: 3px solid var(--blue); outline-offset: 3px; }
+.assessment-file-label:has(input:disabled) { opacity: .64; cursor: default; }
+.assessment-file-label input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: inherit; }
+.assessment-file-list { display: grid; gap: 6px; }
+.assessment-file-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: white;
+  font-size: .87rem;
+  overflow-wrap: anywhere;
+}
+.assessment-file-actions { display: flex; flex-wrap: wrap; gap: 5px; }
+.assessment-file-actions button { min-width: 44px; min-height: 44px; padding: 3px; }
+.assessment-sample-task { display: grid; gap: 6px; padding-block-start: 10px; border-top: 1px solid var(--line); }
+.assessment-sample-task textarea { font-size: 1rem; }
+.assessment-plan-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 0; }
+.assessment-plan-metrics div { padding: 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--cream); }
+.assessment-plan-metrics dt { color: #51493a; font-size: .85rem; }
+.assessment-plan-metrics dd { margin: 0; font-size: 1.18rem; font-weight: 750; }
+.assessment-levels { display: flex; flex-wrap: wrap; gap: 8px; }
+.assessment-levels span { padding: 4px 8px; border-radius: 5px; border: 1px solid #8e9dc0; background: #edf3ff; font-size: .87rem; }
+.assessment-wait { border-color: var(--blue); background: #edf3ff; }
+.assessment-history h2 { margin-top: 4px; }
+
+@media (max-width: 500px) {
+  .assessment-fields--settings { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .assessment-fields--source { grid-template-columns: minmax(0, 1fr); }
+  .assessment-modes button { padding: 8px; }
+  .assessment-plan-metrics { grid-template-columns: minmax(0, 1fr); }
+  .assessment-plan-metrics div { display: flex; justify-content: space-between; gap: 10px; }
+  .assessment-plan .button-row > button { flex: 1 1 100%; }
+  .assessment-sample, .assessment-upload { padding: 9px; }
+}

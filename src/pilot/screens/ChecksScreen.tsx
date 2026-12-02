@@ -6,8 +6,8 @@ import { copy } from '../copy'
 
 const date = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'medium' })
 
-export function ChecksScreen({ api, open, create }: {
-  api: PilotApi; open: (item: CheckListItem) => void; create: () => void
+export function ChecksScreen({ api, open, create, assessments }: {
+  api: PilotApi; open: (item: CheckListItem) => void; create: () => void; assessments: () => void
 }) {
   const [items, setItems] = useState<CheckListItem[]>([])
   const [cursor, setCursor] = useState<string | null>(null)
@@ -44,7 +44,10 @@ export function ChecksScreen({ api, open, create }: {
     <section className="stack">
       <div className="section-header">
         <h1>{copy('history.title')}</h1>
-        <button className="primary" onClick={create}>{copy('history.new')}</button>
+        <div className="button-row">
+          <button onClick={assessments}>Контрольные работы</button>
+          <button className="primary" onClick={create}>{copy('history.new')}</button>
+        </div>
       </div>
       {error && <div className="notice danger" role="alert">
         <p>{error}</p><button onClick={() => void load()}>{copy('common.refresh')}</button>
