@@ -9,3 +9,6 @@ pytest>=8,<9
 jsonschema>=4.23,<5
 pillow-heif==1.1.1
 pytest-asyncio>=0.24,<2
+reportlab>=5.1,<6
+svglib>=1.5,<1.6
+ziamath>=0.13,<0.14

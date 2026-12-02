@@ -1,0 +1,62 @@
+from io import BytesIO
+from types import SimpleNamespace
+
+import pytest
+from pypdf import PdfReader
+from reportlab.lib.pagesizes import A4
+
+from assessments.pdf import render_pdf
+
+
+@pytest.fixture
+def assessment():
+    return SimpleNamespace(
+        plan=SimpleNamespace(
+            title="Уравнения и системы",
+            request=SimpleNamespace(grade=8, duration_minutes=25),
+        ),
+        variants=[
+            SimpleNamespace(
+                number=number,
+                tasks=[
+                    SimpleNamespace(
+                        condition=r"Решите уравнение $\frac{x}{3} + 2 = 4$",
+                        answer="Краткий ответ $x=6$",
+                    ),
+                    SimpleNamespace(
+                        condition=r"Решите систему $\begin{cases}2x+y=7\\x-y=2\end{cases}$",
+                        answer="Краткий ответ $(3;1)$",
+                    ),
+                ],
+            )
+            for number in range(1, 16)
+        ],
+    )
+
+
+def _read(assessment, document):
+    reader = PdfReader(BytesIO(render_pdf(assessment, document)))
+    assert tuple(map(float, reader.pages[0].mediabox[2:])) == pytest.approx(A4)
+    return reader
+
+
+def test_student_pdf_has_a4_and_no_answers(assessment):
+    reader = _read(assessment, "student")
+    assert len(reader.pages) == 15
+    for number, page in enumerate(reader.pages, start=1):
+        text = page.extract_text()
+        assert f"Вариант {number}\n" in text
+        assert "Решите уравнение" in text and "Решите систему" in text
+        assert "Краткий ответ" not in text
+        assert any(operator == b"c" for _, operator in page.get_contents().operations)
+
+
+def test_key_includes_every_variant_and_short_answers(assessment):
+    reader = _read(assessment, "key")
+    pages = [page.extract_text() for page in reader.pages]
+    text = "\n".join(pages)
+    assert text.count("Краткий ответ") == 30
+    assert "Ответы · Уравнения и системы" in text
+    assert "Вариант 15\n" in text
+    assert "Решите" not in text
+    assert all(not page.rstrip().splitlines()[-1].startswith("Вариант ") for page in pages)

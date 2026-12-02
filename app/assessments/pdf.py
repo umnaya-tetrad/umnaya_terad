@@ -1,0 +1,145 @@
+from __future__ import annotations
+
+import re
+from functools import lru_cache
+from io import BytesIO
+from pathlib import Path
+from typing import TYPE_CHECKING, Literal
+from xml.sax.saxutils import escape
+
+import ziamath
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import ParagraphStyle
+from reportlab.lib.units import mm
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.platypus import (
+    KeepTogether,
+    PageBreak,
+    Paragraph,
+    SimpleDocTemplate,
+    Spacer,
+)
+from svglib.svglib import svg2rlg
+
+if TYPE_CHECKING:
+    from .repository import Assessment
+
+
+PdfDocument = Literal["student", "key"]
+MARGIN = 18 * mm
+FONT = "AssessmentRegular"
+BOLD_FONT = "AssessmentBold"
+MATH_DELIMITERS = re.compile(
+    r"\$\$(.+?)\$\$|\$(.+?)\$|\\\((.+?)\\\)|\\\[(.+?)\\\]",
+    re.DOTALL,
+)
+
+# SVG 1 uses references understood by our vector PDF converter.
+ziamath.config.svg2 = False
+
+
+@lru_cache(maxsize=1)
+def _register_fonts() -> None:
+    font_candidates = (
+        (Path("/usr/share/fonts/truetype/dejavu"), "DejaVuSans.ttf", "DejaVuSans-Bold.ttf"),
+        (Path("C:/Windows/Fonts"), "arial.ttf", "arialbd.ttf"),
+        (Path("/System/Library/Fonts/Supplemental"), "Arial.ttf", "Arial Bold.ttf"),
+    )
+    for folder, regular, bold in font_candidates:
+        if (folder / regular).is_file() and (folder / bold).is_file():
+            pdfmetrics.registerFont(TTFont(FONT, str(folder / regular)))
+            pdfmetrics.registerFont(TTFont(BOLD_FONT, str(folder / bold)))
+            return
+    raise RuntimeError("The PDF renderer needs the Cyrillic DejaVu Sans or Arial fonts.")
+
+
+def _paragraph(text: str, style: ParagraphStyle) -> Paragraph:
+    return Paragraph(escape(text).replace("\n", "<br/>"), style)
+
+
+def _task_flowables(number: int, text: str, style: ParagraphStyle) -> list:
+    items = []
+    prefix = f"{number}. "
+    end = 0
+    for match in MATH_DELIMITERS.finditer(text):
+        lead = (prefix + text[end:match.start()]).strip()
+        if lead:
+            items.append(_paragraph(lead, style))
+        prefix = ""
+        latex = next(group for group in match.groups() if group is not None)
+        svg = ziamath.Latex(latex, size=style.fontSize + 2).svg()
+        drawing = svg2rlg(BytesIO(svg.encode("utf-8")))
+        if drawing is None:
+            raise ValueError("The formula did not render.")
+        max_width = A4[0] - 2 * MARGIN - 36
+        scale = min(1.0, max_width / max(drawing.width, 1))
+        if scale < 1:
+            drawing.scale(scale, scale)
+            drawing.width *= scale
+            drawing.height *= scale
+        drawing.hAlign = "LEFT"
+        items.append(drawing)
+        end = match.end()
+    tail = (prefix + text[end:]).strip()
+    if tail:
+        items.append(_paragraph(tail, style))
+    items.append(Spacer(1, 8))
+    return items
+
+
+def render_pdf(assessment: Assessment, document: PdfDocument) -> bytes:
+    _register_fonts()
+    output = BytesIO()
+    pdf = SimpleDocTemplate(
+        output,
+        pagesize=A4,
+        leftMargin=MARGIN,
+        rightMargin=MARGIN,
+        topMargin=MARGIN,
+        bottomMargin=MARGIN,
+        title=assessment.plan.title,
+        author="Умная тетрадь",
+        pageCompression=1,
+    )
+    title = ParagraphStyle("assessment-title", fontName=BOLD_FONT, fontSize=20, leading=24, spaceAfter=12)
+    subtitle = ParagraphStyle("assessment-subtitle", fontName=FONT, fontSize=11, leading=15, spaceAfter=16)
+    heading = ParagraphStyle("assessment-variant", fontName=BOLD_FONT, fontSize=15, leading=19, spaceAfter=10)
+    body = ParagraphStyle("assessment-task", fontName=FONT, fontSize=13, leading=18, spaceAfter=3)
+    key_body = ParagraphStyle("assessment-answer", parent=body, fontSize=11, leading=15)
+    story = []
+    if document == "key":
+        story.append(_paragraph(f"Ответы · {assessment.plan.title}", title))
+    for variant in assessment.variants:
+        if document == "student":
+            if story:
+                story.append(PageBreak())
+            story.extend([
+                _paragraph(assessment.plan.title, title),
+                _paragraph(
+                    f"{assessment.plan.request.grade} класс · {assessment.plan.request.duration_minutes} мин",
+                    subtitle,
+                ),
+            ])
+        for number, task in enumerate(variant.tasks, start=1):
+            group = _task_flowables(
+                number,
+                task.condition if document == "student" else task.answer,
+                body if document == "student" else key_body,
+            )
+            if number == 1:
+                group.insert(0, _paragraph(f"Вариант {variant.number}", heading))
+            story.append(KeepTogether(group))
+        if document == "key":
+            story.append(Spacer(1, 8))
+
+    def page_footer(canvas, doc):
+        canvas.saveState()
+        canvas.setFont(FONT, 9)
+        canvas.setFillColor(colors.HexColor("#444444"))
+        canvas.drawRightString(A4[0] - MARGIN, 10 * mm, str(doc.page))
+        canvas.restoreState()
+
+    pdf.build(story, onFirstPage=page_footer, onLaterPages=page_footer)
+    return output.getvalue()
