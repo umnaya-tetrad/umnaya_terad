@@ -1,5 +1,6 @@
 import asyncio
 import os
+from io import BytesIO
 from pathlib import Path
 from uuid import uuid4
 
@@ -7,6 +8,7 @@ from fastapi import FastAPI
 import httpx
 import pytest
 import pytest_asyncio
+from pypdf import PdfReader
 
 from config import Settings
 from pilot.domain import auth
@@ -233,3 +235,28 @@ async def test_migration_adds_tables_without_modifying_existing_accounts(pg_fact
     preserved = await pool.fetchval("SELECT id FROM users WHERE username=$1", "assessment_existing")
     assert str(preserved) == account["user_id"]
     assert await pool.fetchval("SELECT count(*) FROM pilot_migrations") == len(list(source.glob("*.sql")))
+
+
+async def test_pdf_downloads_are_private_and_use_selected_revision(api):
+    app, _ = api
+    async with _client(app) as teacher, _client(app) as other:
+        await _login(teacher)
+        await _login(other, "assessment_teacher_b")
+        _, create_body = await _approve(teacher)
+        reply = await teacher.post(BASE, headers=_headers(), json={**create_body, "variant_count": 2})
+        assert reply.status_code == 201, reply.text
+        path = f"{BASE}/{reply.json()['id']}/pdf"
+
+        assert (await other.get(f"{path}/key")).status_code == 404
+        assert (await teacher.get(f"{path}/student?revision=2")).status_code == 409
+        student = await teacher.get(f"{path}/student?revision=1")
+        key = await teacher.get(f"{path}/key?revision=1")
+        assert student.status_code == key.status_code == 200
+        assert student.headers["content-type"] == key.headers["content-type"] == "application/pdf"
+        assert key.headers["cache-control"] == "private, no-store"
+        assert 'filename="assessment-key-v1.pdf"' in key.headers["content-disposition"]
+        student_pages = PdfReader(BytesIO(student.content)).pages
+        key_pages = PdfReader(BytesIO(key.content)).pages
+        assert len(student_pages) == 2
+        assert "Вариант 2" in student_pages[1].extract_text()
+        assert "Ответы" in key_pages[0].extract_text()
