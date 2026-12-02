@@ -5,7 +5,7 @@ import { AssessmentEditor } from './AssessmentEditor'
 import { SampleInput } from './SampleInput'
 import { assessmentError } from './errors'
 import type {
-  Assessment, AssessmentPlanPreview, AssessmentPlanRequest, AssessmentSummary, AssessmentTopic, Difficulty, SampleTask, TopicId,
+  Assessment, AssessmentPlanPreview, AssessmentPlanRequest, AssessmentSummary, AssessmentTopic, Difficulty, SampleTask, TopicId, TopicSelection,
 } from './types'
 import './workspace.css'
 
@@ -15,6 +15,7 @@ const levels: { value: Difficulty; label: string }[] = [
 const dates = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'medium' })
 
 type ApprovedPlan = { request: AssessmentPlanRequest; count: number; preview: AssessmentPlanPreview }
+type TopicDraft = { id: number; choice: TopicId | 'typed' | ''; text: string; count: string }
 
 function amountOfVariants(count: number) {
   if (count === 1) return '1 вариант'
@@ -32,14 +33,11 @@ function Setup({ api, created, open, back }: {
   const [loadVersion, setLoadVersion] = useState(0)
   const [mode, setMode] = useState<'topic' | 'sample'>('topic')
   const [grade, setGrade] = useState(9)
-  const [topic, setTopic] = useState<TopicId | 'typed' | ''>('')
-  const [topicText, setTopicText] = useState('')
+  const [topicRows, setTopicRows] = useState<TopicDraft[]>([{ id: 1, choice: '', text: '', count: '' }])
   const [title, setTitle] = useState('')
   const [duration, setDuration] = useState('45')
   const [difficulty, setDifficulty] = useState<Difficulty>('standard')
   const [variants, setVariants] = useState('15')
-  const [autoCount, setAutoCount] = useState(true)
-  const [taskCount, setTaskCount] = useState('5')
   const [sample, setSample] = useState<SampleTask[]>([])
   const [reading, setReading] = useState(false)
   const [pending, setPending] = useState<'plan' | 'create' | null>(null)
@@ -47,6 +45,7 @@ function Setup({ api, created, open, back }: {
   const [review, setReview] = useState<ApprovedPlan | null>(null)
   const [needsNewRequest, setNeedsNewRequest] = useState(false)
   const createKey = useRef<string | null>(null)
+  const nextTopicId = useRef(2)
   const reviewHeading = useRef<HTMLHeadingElement>(null)
 
   useEffect(() => {
@@ -76,6 +75,17 @@ function Setup({ api, created, open, back }: {
     setError('')
   }
 
+  function updateTopic(id: number, patch: Partial<Omit<TopicDraft, 'id'>>) {
+    setTopicRows(rows => rows.map(row => row.id === id ? { ...row, ...patch } : row))
+  }
+
+  function changeGrade(value: number) {
+    setGrade(value)
+    const available = topics?.filter(item => item.grades.includes(value)).map(item => item.id)
+    setTopicRows(rows => rows.map(row => row.choice && row.choice !== 'typed' && !available?.includes(row.choice)
+      ? { ...row, choice: '' } : row))
+  }
+
   async function prepare(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (busy) return
@@ -84,8 +94,8 @@ function Setup({ api, created, open, back }: {
       setError('Распознайте образец или добавьте хотя бы одно условие вручную.')
       return
     }
-    if (mode === 'topic' && !topic) {
-      setError('Выберите тему работы.')
+    if (mode === 'topic' && topicRows.some(row => !row.choice || (row.choice === 'typed' && !row.text.trim()))) {
+      setError('Выберите тему или введите название в каждой строке.')
       return
     }
     const request: AssessmentPlanRequest = { grade, difficulty, duration_minutes: Number(duration) }
@@ -93,9 +103,12 @@ function Setup({ api, created, open, back }: {
       if (title.trim()) request.topic_text = title.trim()
       request.sample = sample.map(item => ({ ...item, condition: item.condition.trim() }))
     } else {
-      if (topic === 'typed') request.topic_text = topicText.trim()
-      else if (topic) request.topic_id = topic
-      if (!autoCount) request.task_count = Number(taskCount)
+      const selections = topicRows.map((row): TopicSelection => ({
+        ...(row.choice === 'typed' ? { topic_text: row.text.trim() } : { topic_id: row.choice as TopicId }),
+        ...(row.count ? { task_count: Number(row.count) } : {}),
+      }))
+      if (selections.length === 1) Object.assign(request, selections[0])
+      else request.topics = selections
     }
     setPending('plan')
     try {
@@ -138,6 +151,7 @@ function Setup({ api, created, open, back }: {
   }
 
   const plan = review?.preview.plan
+  const usesModel = plan?.positions.some(position => position.topic_id === 'sample' || position.topic_id === 'free')
 
   return <section className="assessment-workspace stack">
     <button className="back" disabled={pending === 'create'} onClick={back}>Мои проверки</button>
@@ -149,7 +163,7 @@ function Setup({ api, created, open, back }: {
       <h2>Настройки работы</h2>
       <div className="assessment-modes" role="group" aria-label="Источник работы">
         <button type="button" aria-label="По теме" aria-pressed={mode === 'topic'} disabled={busy} onClick={() => chooseMode('topic')}>
-          <strong>По теме</strong><span>Выбрать или ввести тему</span>
+          <strong>По теме</strong><span>Выбрать или ввести темы</span>
         </button>
         <button type="button" aria-label="По образцу" aria-pressed={mode === 'sample'} disabled={busy} onClick={() => chooseMode('sample')}>
           <strong>По образцу</strong><span>Загрузить фото или PDF</span>
@@ -157,19 +171,11 @@ function Setup({ api, created, open, back }: {
       </div>
       <div className="assessment-fields assessment-fields--source">
         <label>Класс
-          <select value={grade} disabled={busy} onChange={event => {
-            setGrade(Number(event.target.value)); setTopic('')
-          }}>
+          <select value={grade} disabled={busy} onChange={event => changeGrade(Number(event.target.value))}>
             {[7, 8, 9, 10, 11].map(value => <option key={value} value={value}>{value} класс</option>)}
           </select>
         </label>
-        {mode === 'topic' ? <label>Тема
-          <select required disabled={busy || !topics} value={topic} onChange={event => setTopic(event.target.value as typeof topic)}>
-            <option value="">{topics ? 'Выберите тему' : 'Загружаем темы…'}</option>
-            {selectable.map(item => <option value={item.id} key={item.id}>{item.title}</option>)}
-            <option value="typed">Своя тема</option>
-          </select>
-        </label> : <label>Название работы
+        {mode === 'sample' && <label>Название работы
           <input value={title} maxLength={160} disabled={busy} placeholder="Например, уравнения и неравенства"
             onChange={event => setTitle(event.target.value)} />
         </label>}
@@ -177,11 +183,37 @@ function Setup({ api, created, open, back }: {
       {mode === 'topic' && topicError && <div className="notice danger" role="alert">
         <p>{topicError}</p><button type="button" onClick={() => setLoadVersion(value => value + 1)}>Обновить список тем</button>
       </div>}
-      {mode === 'topic' && topic === 'typed' && <label>Введите тему
-        <input required value={topicText} maxLength={160} placeholder="Квадратные уравнения без Виета" disabled={busy}
-          onChange={event => setTopicText(event.target.value)} />
-        <span className="help">Можно указать тему и уточнить, какие задания включить и каким способом их решать.</span>
-      </label>}
+      {mode === 'topic' && <fieldset className="assessment-topic-group">
+        <legend>Темы работы</legend>
+        <p className="help">Оставьте число заданий пустым, чтобы мы подобрали его по времени работы.</p>
+        {topicRows.map((row, index) => <div className="assessment-topic-card" key={row.id}>
+          <label className="assessment-topic-choice">{topicRows.length === 1 ? 'Тема' : `Тема ${index + 1}`}
+            <select required disabled={busy || !topics} value={row.choice}
+              onChange={event => updateTopic(row.id, { choice: event.target.value as TopicDraft['choice'] })}>
+              <option value="">{topics ? 'Выберите тему' : 'Загружаем темы…'}</option>
+              {selectable.map(item => <option value={item.id} key={item.id}
+                disabled={topicRows.some(other => other.id !== row.id && other.choice === item.id)}>{item.title}</option>)}
+              <option value="typed">Своя тема</option>
+            </select>
+          </label>
+          <label>Заданий на тему
+            <input type="number" min="1" max="20" inputMode="numeric" placeholder="Авто" value={row.count}
+              disabled={busy} onChange={event => updateTopic(row.id, { count: event.target.value })} />
+          </label>
+          {topicRows.length > 1 && <button className="assessment-topic-remove" type="button" disabled={busy}
+            aria-label={`Убрать тему ${index + 1}`} onClick={() => setTopicRows(rows => rows.filter(item => item.id !== row.id))}>
+            Убрать
+          </button>}
+          {row.choice === 'typed' && <label className="assessment-topic-text">Введите тему
+            <input required value={row.text} maxLength={160} placeholder="Квадратные уравнения без Виета" disabled={busy}
+              onChange={event => updateTopic(row.id, { text: event.target.value })} />
+          </label>}
+        </div>)}
+        <button className="assessment-fit" type="button" disabled={busy || topicRows.length >= 20} onClick={() => {
+          const id = nextTopicId.current++
+          setTopicRows(rows => [...rows, { id, choice: '', text: '', count: '' }])
+        }}>Добавить тему</button>
+      </fieldset>}
       {mode === 'sample' && <SampleInput api={api} sample={sample} onChange={setSample}
         disabled={pending !== null} onReading={setReading} />}
       <div className="assessment-fields assessment-fields--settings">
@@ -199,14 +231,6 @@ function Setup({ api, created, open, back }: {
             onChange={event => setVariants(event.target.value)} />
         </label>
       </div>
-      {mode === 'topic' && <div className="assessment-count">
-        <label className="assessment-checkbox"><input type="checkbox" checked={autoCount} disabled={busy}
-          onChange={event => setAutoCount(event.target.checked)} /> Подобрать число заданий</label>
-        {!autoCount && <label>Заданий на вариант
-          <input required type="number" min="1" max="20" inputMode="numeric" value={taskCount} disabled={busy}
-            onChange={event => setTaskCount(event.target.value)} />
-        </label>}
-      </div>}
       {!review && error && <p className="notice danger" role="alert">{error}</p>}
       <button className="primary assessment-fit" disabled={busy || (mode === 'topic' && !topics)} type="submit">
         {pending === 'plan' ? 'Готовим план…' : 'Показать план'}
@@ -220,6 +244,12 @@ function Setup({ api, created, open, back }: {
         <div><dt>Заданий в варианте</dt><dd>{plan.task_count}</dd></div>
         <div><dt>Оценка времени</dt><dd>{plan.estimated_minutes} мин</dd></div>
       </dl>
+      {plan.topic_breakdown && <div className="assessment-topic-breakdown">
+        <h3>Заданий на тему</h3>
+        <dl>{plan.topic_breakdown.map(item => <div key={item.id}>
+          <dt>{item.title}</dt><dd>{item.task_count}</dd>
+        </div>)}</dl>
+      </div>}
       {plan.topic_id !== 'sample' && <div className="assessment-levels" aria-label="Распределение заданий по сложности">
         {levels.filter(item => plan.distribution[item.value] > 0).map(item =>
           <span key={item.value}>{item.label} · {plan.distribution[item.value]}</span>)}
@@ -227,7 +257,7 @@ function Setup({ api, created, open, back }: {
       {plan.warnings.length > 0 && <div className="notice">{plan.warnings.map(warning => <p key={warning}>{warning}</p>)}</div>}
       {pending === 'create' && <div className="notice assessment-wait" role="status">
         <strong>Составляем варианты</strong>
-        <p className="help">{plan.topic_id === 'sample' || plan.topic_id === 'free' ? 'Создание вариантов может занять несколько минут.' : 'Как только варианты будут готовы, откроется предпросмотр.'}</p>
+        <p className="help">{usesModel ? 'Создание вариантов может занять несколько минут.' : 'Как только варианты будут готовы, откроется предпросмотр.'}</p>
       </div>}
       {error && <p className="notice danger" role="alert">{error}</p>}
       <div className="button-row">

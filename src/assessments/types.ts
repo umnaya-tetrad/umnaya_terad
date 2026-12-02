@@ -3,26 +3,26 @@ export type TopicId = 'linear_equations' | 'linear_systems' | 'quadratic_equatio
 type PlanTopicId = TopicId | 'sample' | 'free'
 
 export type AssessmentTopic = { id: TopicId; title: string; grades: number[]; aliases: string[] }
+export type TopicSelection = { topic_id?: TopicId; topic_text?: string; task_count?: number }
 export type SampleTask = { condition: string; guidance?: string | null }
-export type AssessmentPlanRequest = {
+export type AssessmentPlanRequest = TopicSelection & {
   grade: number
-  topic_id?: TopicId
-  topic_text?: string
   duration_minutes: number
   difficulty: Difficulty
-  task_count?: number
   sample?: SampleTask[]
+  topics?: TopicSelection[]
 }
 export type AssessmentPlan = {
   request: AssessmentPlanRequest
   title: string
-  topic_id: PlanTopicId
-  positions: { id: string; topic_id: PlanTopicId; difficulty: Difficulty; minutes: number; skill: string }[]
+  topic_id: PlanTopicId | 'multi'
+  positions: { id: string; topic_id: PlanTopicId; topic_ref?: string; difficulty: Difficulty; minutes: number; skill: string }[]
   task_count: number
   distribution: Record<Difficulty, number>
   estimated_minutes: number
   reserve_minutes: number
   warnings: string[]
+  topic_breakdown?: { id: string; title: string; task_count: number }[]
 }
 
 export type AssessmentPlanPreview = { plan: AssessmentPlan; plan_fingerprint: string }
