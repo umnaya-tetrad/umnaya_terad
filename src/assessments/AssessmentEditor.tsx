@@ -1,14 +1,16 @@
-import { memo, useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, memo, Suspense, useEffect, useId, useRef, useState } from 'react'
 import type { PilotApi } from '../pilot/api/client'
 import { ApiError, errorText } from '../pilot/api/errors'
 import { ConfirmDialog } from '../pilot/components/ConfirmDialog'
 import { MathText } from '../pilot/components/MathText'
+import { paperParts } from './paperText'
 import type { Assessment } from './types'
 import './editor.css'
 
 type DocumentKind = 'student' | 'key'
 type Fields = { condition: string; answer: string }
-type Draft = Fields & { variantId: string; taskId: string }
+type Draft = Fields & { variantId: string; taskId: string; complete: Record<keyof Fields, boolean>; startPart?: number }
+const PaperEditField = lazy(() => import('./PaperEditField'))
 
 function saveFile(blob: Blob, name: string) {
   const url = URL.createObjectURL(blob)
@@ -22,13 +24,21 @@ function saveFile(blob: Blob, name: string) {
 }
 
 const PaperTask = memo(function PaperTask({ id, number, text, disabled, edit }: {
-  id: string; number: number; text: string; disabled: boolean; edit: (id: string) => void
+  id: string; number: number; text: string; disabled: boolean; edit: (id: string, startPart?: number) => void
 }) {
-  return <li><div className="assessment-paper-line">
-    <MathText text={text} />
-    <button className="assessment-paper-edit" type="button" disabled={disabled}
-      aria-label={`Редактировать задание ${number} с листа`} onClick={() => edit(id)}>✎</button>
-  </div></li>
+  const description = useId()
+  return <li>
+    <button className="assessment-paper-read" type="button" disabled={disabled}
+      aria-label={`Редактировать задание ${number} с листа`} aria-describedby={description} onClick={event => {
+        const segment = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-paper-part]') : null
+        edit(id, segment ? Number(segment.dataset.paperPart) : undefined)
+      }}>
+      <span className="assessment-paper-text" id={description}>{paperParts(text).map(part => part.kind === 'text'
+        ? <span key={part.id} data-paper-part={part.id}>{part.value}</span>
+        : <span key={part.id} data-paper-part={part.id} data-math-part><MathText text={`${part.open}${part.value}${part.close}`} /></span>)}</span>
+      <span className="assessment-paper-pencil" aria-hidden="true">✎</span>
+    </button>
+  </li>
 })
 
 export function AssessmentEditor({ assessment, api, onChange, back }: {
@@ -43,29 +53,25 @@ export function AssessmentEditor({ assessment, api, onChange, back }: {
   const [notice, setNotice] = useState('')
   const [conflict, setConflict] = useState(false)
   const [leave, setLeave] = useState(false)
-  const preview = useRef<HTMLElement>(null)
-  const conditionField = useRef<HTMLTextAreaElement>(null)
-  const answerField = useRef<HTMLTextAreaElement>(null)
   const intent = useRef<{ payload: string; key: string } | null>(null)
 
   const variant = assessment.variants.find(item => item.id === variantId) ?? assessment.variants[0]
   const selected = variant?.tasks.find(item => item.id === taskId) ?? variant?.tasks[0]
   const taskIndex = variant?.tasks.findIndex(item => item.id === selected?.id) ?? -1
-  const live = draft?.variantId === variant?.id && draft?.taskId === selected?.id ? draft : selected
-  const dirty = !!draft && !!selected && (draft.condition !== selected.condition || draft.answer !== selected.answer)
+  const field = documentKind === 'key' ? 'answer' : 'condition'
+  const dirty = !!draft && !!selected && (draft.condition !== selected.condition || draft.answer !== selected.answer ||
+    !draft.complete.condition || !draft.complete.answer)
   const locked = !!pending || conflict
-  const valid = !!live?.condition.trim() && !!live.answer.trim()
+  const valid = !!draft && !!draft.condition.trim() && draft.condition.length <= 2000 && !!draft.answer.trim() &&
+    draft.answer.length <= 1000 && draft.complete.condition && draft.complete.answer
 
-  const selectTask = useCallback((id: string) => {
-    setTaskId(id); setDraft(null); setNotice(''); setError('')
-  }, [])
-
-  const editFromPaper = useCallback((id: string) => {
-    if (id !== selected?.id) selectTask(id)
-    const field = documentKind === 'key' ? answerField : conditionField
-    field.current?.focus({ preventScroll: true })
-    field.current?.scrollIntoView({ block: 'center', inline: 'nearest' })
-  }, [documentKind, selected?.id, selectTask])
+  function editFromPaper(id: string, startPart?: number) {
+    const task = variant?.tasks.find(item => item.id === id)
+    if (!variant || !task || locked || dirty) return
+    setTaskId(id); setNotice(''); setError('')
+    setDraft({ variantId: variant.id, taskId: id, condition: task.condition, answer: task.answer,
+      complete: { condition: true, answer: true }, startPart })
+  }
 
   useEffect(() => {
     if (!dirty) return
@@ -74,11 +80,15 @@ export function AssessmentEditor({ assessment, api, onChange, back }: {
     return () => window.removeEventListener('beforeunload', warn)
   }, [dirty])
 
-  function write(field: keyof Fields, value: string) {
-    if (!variant || !selected || !live) return
+  function write(value: string, complete: boolean) {
     setNotice('')
-    setDraft({ variantId: variant.id, taskId: selected.id, condition: live.condition, answer: live.answer, [field]: value })
-    setDocumentKind(field === 'answer' ? 'key' : 'student')
+    setDraft(current => current ? { ...current, [field]: value, complete: { ...current.complete, [field]: complete } } : null)
+  }
+
+  function switchDocument(next: DocumentKind) {
+    if (next === documentKind) return
+    setDraft(current => current ? { ...current, startPart: undefined } : null)
+    setDocumentKind(next)
   }
 
   function keyFor(operation: unknown) {
@@ -151,7 +161,7 @@ export function AssessmentEditor({ assessment, api, onChange, back }: {
     finally { setPending(null) }
   }
 
-  if (!variant || !selected || !live) return <section className="stack">
+  if (!variant || !selected) return <section className="stack">
     <button className="back" onClick={back}>К работам</button>
     <p className="sheet">В этой работе пока нет заданий.</p>
   </section>
@@ -178,86 +188,68 @@ export function AssessmentEditor({ assessment, api, onChange, back }: {
       {conflict && <button onClick={() => void reload()} disabled={!!pending}>Загрузить свежую версию</button>}
     </div>}
 
-    <div className="assessment-editor-grid">
-      <aside className="sheet assessment-inspector" aria-labelledby="assessment-task-editor">
-        <div className="assessment-inspector-title">
-          <h2 id="assessment-task-editor">Редактор заданий</h2>
-          <button type="button" className="assessment-mobile-preview" onClick={() => {
-            preview.current?.focus({ preventScroll: true })
-            preview.current?.scrollIntoView({ block: 'start' })
-          }}>К листу ↓</button>
-        </div>
+    <section className="assessment-preview stack" aria-labelledby="assessment-preview-label">
+      <div className="sheet assessment-preview-toolbar">
         <label className="assessment-variant-picker">Вариант
-          <select value={variant.id} disabled={dirty || locked} onChange={event => {
+          <select value={variant.id} disabled={!!draft || locked} onChange={event => {
             setVariantId(event.target.value); setTaskId(undefined); setDraft(null); setNotice(''); setError('')
           }}>
             {assessment.variants.map(item => <option value={item.id} key={item.id}>{item.number} из {assessment.variants.length}</option>)}
           </select>
         </label>
-        <div className="assessment-task-select" role="group" aria-label="Задание для редактирования">
-          {variant.tasks.map((item, index) => <button key={item.id} type="button" className="assessment-task-number"
-            aria-label={`Задание ${index + 1}`} aria-pressed={item.id === selected.id}
-            disabled={locked || (dirty && item.id !== selected.id)} onClick={() => {
-              if (item.id !== selected.id) selectTask(item.id)
-            }}>{index + 1}</button>)}
+        <div className="assessment-preview-switch" role="group" aria-label="Документ для предпросмотра">
+          <button type="button" aria-pressed={documentKind === 'student'} onClick={() => switchDocument('student')}
+            disabled={!!pending || draft?.complete[field] === false}>Задания</button>
+          <button type="button" aria-pressed={documentKind === 'key'} onClick={() => switchDocument('key')}
+            disabled={!!pending || draft?.complete[field] === false}>Ответы</button>
         </div>
-
-        <form className="assessment-editor-form" onSubmit={event => { event.preventDefault(); void save() }}>
-          <label>Условие задания {taskIndex + 1}
-            <textarea ref={conditionField} required rows={4} maxLength={2000} value={live.condition} disabled={!!pending}
-              onChange={event => write('condition', event.target.value)} />
+      </div>
+      <details className="sheet assessment-order">
+        <summary>Порядок заданий во всех вариантах</summary>
+        <div className="assessment-order-controls">
+          <label>Задание
+            <select value={selected.id} disabled={!!draft || locked} onChange={event => setTaskId(event.target.value)}>
+              {variant.tasks.map((task, index) => <option key={task.id} value={task.id}>{index + 1}</option>)}
+            </select>
           </label>
-          <label>Ответ
-            <textarea ref={answerField} required rows={2} maxLength={1000} value={live.answer} disabled={!!pending}
-              onChange={event => write('answer', event.target.value)} />
-          </label>
-          <p className="assessment-editor-hint">Формулу можно записать между знаками $.</p>
-          {dirty && <p className="assessment-draft-note">Проверьте ответ и сохраните правку перед скачиванием PDF.</p>}
-          <div className="assessment-form-actions">
-            <button type="submit" className="primary" disabled={!dirty || !valid || locked}>
-              {pending === 'save' ? 'Сохраняем…' : 'Сохранить'}
-            </button>
-            {dirty && <button type="button" onClick={() => {
-              setDraft(null); setNotice(''); if (!conflict) setError('')
-            }} disabled={!!pending}>Отменить</button>}
-          </div>
-        </form>
-
-        <div className="assessment-order" role="group" aria-label="Порядок заданий во всех вариантах">
-          <span>Порядок во всех вариантах</span>
           <div className="assessment-order-buttons">
-            <button type="button" disabled={taskIndex === 0 || dirty || locked} onClick={() => void move(-1)} aria-label="Переместить задание выше">↑</button>
-            <button type="button" disabled={taskIndex === variant.tasks.length - 1 || dirty || locked} onClick={() => void move(1)} aria-label="Переместить задание ниже">↓</button>
+            <button type="button" disabled={taskIndex === 0 || !!draft || locked} onClick={() => void move(-1)} aria-label="Переместить задание выше">↑</button>
+            <button type="button" disabled={taskIndex === variant.tasks.length - 1 || !!draft || locked} onClick={() => void move(1)} aria-label="Переместить задание ниже">↓</button>
           </div>
         </div>
+      </details>
+      <div className="assessment-preview-intro">
+        <h2 id="assessment-preview-label">Предпросмотр</h2>
+        {!draft && <p className="help">Нажмите на текст или формулу, чтобы изменить их на листе.</p>}
         {notice && <p className="assessment-editor-status" role="status">{notice}</p>}
-      </aside>
-
-      <section className="assessment-preview" ref={preview} tabIndex={-1} aria-labelledby="assessment-preview-label">
-        <div className="assessment-preview-toolbar">
-          <h2 id="assessment-preview-label">Предпросмотр</h2>
-          <div className="assessment-preview-switch" role="group" aria-label="Документ для предпросмотра">
-            <button type="button" aria-pressed={documentKind === 'student'} onClick={() => setDocumentKind('student')}>Задания</button>
-            <button type="button" aria-pressed={documentKind === 'key'} onClick={() => setDocumentKind('key')}>Ответы</button>
-          </div>
+      </div>
+      <article className="assessment-paper" aria-label={`А4, вариант ${variant.number}`}>
+        <div className="assessment-paper-heading">
+          <h3>{documentKind === 'key' ? `Ответы · ${assessment.plan.title}` : assessment.plan.title}</h3>
+          {documentKind === 'student' && <p>{assessment.plan.request.grade} класс · {assessment.plan.request.duration_minutes} мин</p>}
         </div>
-        <article className="assessment-paper" aria-label={`А4, вариант ${variant.number}`}>
-          <div className="assessment-paper-heading">
-            <h3>{documentKind === 'key' ? `Ответы · ${assessment.plan.title}` : assessment.plan.title}</h3>
-            {documentKind === 'student' && <p>{assessment.plan.request.grade} класс · {assessment.plan.request.duration_minutes} мин</p>}
-          </div>
-          <strong className="assessment-paper-variant">Вариант {variant.number}</strong>
-          <ol className="assessment-paper-tasks">
-            {variant.tasks.map((item, index) => {
-              const adjusted = item.id === selected.id ? live : item
-              return <PaperTask key={item.id} id={item.id} number={index + 1} edit={editFromPaper}
-                disabled={locked || (dirty && item.id !== selected.id)}
-                text={documentKind === 'student' ? adjusted.condition : adjusted.answer} />
-            })}
-          </ol>
-        </article>
-      </section>
-    </div>
+        <strong className="assessment-paper-variant">Вариант {variant.number}</strong>
+        <ol className="assessment-paper-tasks">
+          {variant.tasks.map((item, index) => draft?.taskId === item.id
+            ? <li className="assessment-paper-active" key={item.id}>
+              <Suspense fallback={<p role="status">Открываем редактор…</p>}>
+                <PaperEditField key={field} text={draft[field]} startPart={draft.startPart}
+                  disabled={!!pending} label={field === 'condition' ? `Условие задания ${index + 1}` : `Ответ к заданию ${index + 1}`}
+                  onChange={write} />
+              </Suspense>
+              {!draft.complete[field] && <p className="help">Заполните формулу или уберите её.</p>}
+              {draft.condition.length > 2000 || draft.answer.length > 1000 ? <p className="help">Сократите текст задания или ответа перед сохранением.</p> : null}
+              <div className="assessment-paper-actions">
+                <button type="button" className="primary" disabled={!dirty || !valid || locked} onClick={() => void save()}>
+                  {pending === 'save' ? 'Сохраняем…' : 'Сохранить'}
+                </button>
+                <button type="button" disabled={!!pending} onClick={() => { setDraft(null); setNotice(''); if (!conflict) setError('') }}>Отменить</button>
+              </div>
+            </li>
+            : <PaperTask key={item.id} id={item.id} number={index + 1} edit={editFromPaper} disabled={locked || !!draft} text={item[field]} />)}
+        </ol>
+      </article>
+    </section>
 
     {leave && <ConfirmDialog close={() => setLeave(false)} value={{
       title: 'Выйти из редактора?', body: <p>Текущая правка не сохранена.</p>, label: 'Выйти без сохранения', confirm: back,
