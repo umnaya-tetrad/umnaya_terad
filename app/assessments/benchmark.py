@@ -18,22 +18,36 @@ from .llm import GenerationError, call_bounds_rub, generate_llm
 from .models import PlanRequest
 from .planner import build_plan
 from .rules import generate
+from .short_quadratics import generate_short, short_plan
 from .validation import evaluate
 
 
 _TOPICS = {"linear_equations": 7, "linear_systems": 7, "quadratic_equations": 8}
 
 
+def _task_count(value: str) -> int | None:
+    if value == "auto":
+        return None
+    count = int(value)
+    if not 1 <= count <= 20:
+        raise argparse.ArgumentTypeError("Use auto or a count from 1 to 20.")
+    return count
+
+
 def _arguments():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--topics", choices=_TOPICS, nargs="+", default=list(_TOPICS))
-    parser.add_argument("--strategies", choices=("rules", "single", "batch"), nargs="+", default=["rules"])
+    parser.add_argument("--strategies", choices=("rules", "single", "batch", "position_blocks"),
+                        nargs="+", default=["rules"])
     parser.add_argument("--variant-count", type=int, choices=range(1, 16), default=15)
-    parser.add_argument("--task-count", type=int, choices=range(1, 21), default=5)
+    parser.add_argument("--task-count", type=_task_count, default=5, metavar="1..20|auto")
     parser.add_argument("--duration", type=int, default=40)
     parser.add_argument("--difficulty", choices=("basic", "standard", "advanced"), default="standard")
+    parser.add_argument("--short-profile", action="store_true",
+                        help="Use the fixed experimental 40-minute, 20-item quadratic plan.")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--prompt", choices=("baseline", "refined"), default="baseline")
+    parser.add_argument("--reasoning-effort", choices=("low", "medium"), default="medium")
     parser.add_argument("--env-file", type=Path)
     parser.add_argument("--budget-rub", type=Decimal)
     parser.add_argument("--max-requests", type=int)
@@ -65,7 +79,7 @@ def _sum_requests(requests: list[dict]) -> dict:
 
 async def run_benchmark(args, parser):
     strategies = tuple(dict.fromkeys(args.strategies))
-    plans = [
+    plans = [short_plan()] if args.short_profile else [
         build_plan(
             PlanRequest(
                 grade=_TOPICS[topic],
@@ -95,7 +109,10 @@ async def run_benchmark(args, parser):
             bound
             for plan in plans
             for strategy in live
-            for bound in call_bounds_rub(plan, args.variant_count, strategy=strategy, config=config, profile=args.prompt)
+            for bound in call_bounds_rub(
+                plan, args.variant_count, strategy=strategy, config=config, profile=args.prompt,
+                reasoning_effort=args.reasoning_effort,
+            )
         ]
         expected_bound = sum(bounds)
         if len(bounds) > args.max_requests:
@@ -112,14 +129,17 @@ async def run_benchmark(args, parser):
             started = time.perf_counter()
             try:
                 if strategy == "rules":
-                    variants = generate(plan, args.variant_count, seed=args.seed)
+                    generator = generate_short if args.short_profile else generate
+                    variants = generator(plan, args.variant_count, seed=args.seed)
                     sources = None
                 else:
                     result = await generate_llm(
                         plan, args.variant_count, config=config, strategy=strategy, profile=args.prompt,
                         concurrency=args.concurrency, local_address=args.local_address,
+                        reasoning_effort=args.reasoning_effort,
                     )
                     variants, sources, requests = result.variants, result.equations_by_task, result.requests
+                    run["first_variant_seconds"] = result.first_variant_seconds
                 run["generation_seconds"] = time.perf_counter() - started
                 if requests:
                     run["first_group_seconds"] = min(request["completed_after_seconds"] for request in requests)
@@ -145,12 +165,14 @@ async def run_benchmark(args, parser):
         "provider": config.provider if config else None,
         "estimated_ceiling_rub": str(expected_bound),
         "settings": {
-            "difficulty": args.difficulty,
-            "task_count": args.task_count,
+            "difficulty": plans[0].request.difficulty,
+            "task_count": plans[0].request.task_count,
+            "short_profile": args.short_profile,
             "variant_count": args.variant_count,
             "concurrency": args.concurrency,
             "seed": args.seed,
             "max_completion_tokens": config.max_completion_tokens if config else None,
+            "reasoning_effort": args.reasoning_effort if config else None,
         },
         **_sum_requests(all_requests),
         "runs": runs,

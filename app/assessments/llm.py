@@ -19,8 +19,9 @@ from .math_input import parse_equations, render_condition
 from .models import Plan, Task, Variant
 
 
-Strategy = Literal["single", "batch"]
+Strategy = Literal["single", "batch", "position_blocks"]
 PromptProfile = Literal["baseline", "refined"]
+ReasoningEffort = Literal["low", "medium"]
 
 
 class _CandidateTask(BaseModel):
@@ -79,6 +80,7 @@ class GenerationResult:
     equations_by_task: dict[str, tuple[str, ...]]
     requests: list[dict]
     elapsed_seconds: float
+    first_variant_seconds: float
 
 
 class GenerationError(RuntimeError):
@@ -89,14 +91,19 @@ class GenerationError(RuntimeError):
         self.elapsed_seconds = elapsed_seconds
 
 
-def _chunks(variant_count: int, strategy: Strategy) -> list[list[int]]:
+def _chunks(plan: Plan, variant_count: int, strategy: Strategy) -> list[tuple[list[int], Plan]]:
     if type(variant_count) is not int or not 1 <= variant_count <= 15:
         raise ValueError("variant_count_out_of_range")
     numbers = list(range(1, variant_count + 1))
     if strategy == "single":
-        return [numbers]
+        return [(numbers, plan)]
     if strategy == "batch":
-        return [numbers[start:start + 5] for start in range(0, len(numbers), 5)]
+        return [(numbers[start:start + 5], plan) for start in range(0, len(numbers), 5)]
+    if strategy == "position_blocks":
+        return [
+            (numbers, plan.model_copy(update={"positions": plan.positions[start:start + 2]}))
+            for start in range(0, len(plan.positions), 2)
+        ]
     raise ValueError("unknown_strategy")
 
 
@@ -106,11 +113,16 @@ def build_request(
     config: ProviderConfig,
     *,
     profile: PromptProfile = "baseline",
+    reasoning_effort: ReasoningEffort = "medium",
 ) -> dict:
     if profile not in ("baseline", "refined"):
         raise ValueError("unknown_prompt_profile")
+    schema = provider_schema(_CandidateBatch.model_json_schema())
+    position_field = schema["$defs"][_CandidateTask.__name__]["properties"]["position_id"]
+    position_field["enum"] = [position.id for position in plan.positions]
     return {
         **request_base(config),
+        "reasoning": {"effort": reasoning_effort},
         "messages": [
             {"role": "system", "content": _INSTRUCTIONS + (_REFINEMENT if profile == "refined" else "")},
             {
@@ -132,7 +144,7 @@ def build_request(
             "json_schema": {
                 "name": "assessment_variants",
                 "strict": True,
-                "schema": provider_schema(_CandidateBatch.model_json_schema()),
+                "schema": schema,
             },
         },
     }
@@ -154,10 +166,14 @@ def call_bounds_rub(
     strategy: Strategy,
     config: ProviderConfig,
     profile: PromptProfile = "baseline",
+    reasoning_effort: ReasoningEffort = "medium",
 ) -> list[Decimal]:
     return [
-        request_bound_rub(build_request(plan, numbers, config, profile=profile), config)
-        for numbers in _chunks(variant_count, strategy)
+        request_bound_rub(
+            build_request(chunk, numbers, config, profile=profile, reasoning_effort=reasoning_effort),
+            config,
+        )
+        for numbers, chunk in _chunks(plan, variant_count, strategy)
     ]
 
 
@@ -168,14 +184,16 @@ def _parse_batch(plan: Plan, numbers: list[int], payload: dict | None) -> tuple[
         raise ValueError("invalid_assessment_payload") from None
     if [item.number for item in batch.variants] != numbers:
         raise ValueError("unexpected_variant_numbers")
-    expected_ids = [position.id for position in plan.positions]
+    expected_ids = {position.id for position in plan.positions}
     variants = []
     sources = {}
     for candidate in batch.variants:
-        if [item.position_id for item in candidate.tasks] != expected_ids:
+        items = {item.position_id: item for item in candidate.tasks}
+        if len(candidate.tasks) != len(expected_ids) or items.keys() != expected_ids:
             raise ValueError("unexpected_position_ids")
         tasks = []
-        for position, item in zip(plan.positions, candidate.tasks, strict=True):
+        for position in plan.positions:
+            item = items[position.id]
             names = ("x", "y") if "system" in position.topic_id else ("x",)
             parsed = parse_equations(item.equations, names)
             if not item.answer.strip() or any(ord(char) < 32 for char in item.answer):
@@ -199,11 +217,12 @@ async def generate_llm(
     config: ProviderConfig,
     strategy: Strategy = "single",
     profile: PromptProfile = "baseline",
+    reasoning_effort: ReasoningEffort = "medium",
     concurrency: int = 2,
     transport: httpx.AsyncBaseTransport | None = None,
     local_address: str | None = None,
 ) -> GenerationResult:
-    groups = _chunks(variant_count, strategy)
+    groups = _chunks(plan, variant_count, strategy)
     if type(concurrency) is not int or not 1 <= concurrency <= 3:
         raise ValueError("concurrency_out_of_range")
     if local_address is not None and transport is not None:
@@ -211,8 +230,8 @@ async def generate_llm(
     semaphore = asyncio.Semaphore(concurrency)
     started = time.perf_counter()
 
-    async def dispatch(numbers: list[int]):
-        request = build_request(plan, numbers, config, profile=profile)
+    async def dispatch(numbers: list[int], chunk: Plan):
+        request = build_request(chunk, numbers, config, profile=profile, reasoning_effort=reasoning_effort)
         async with semaphore:
             connection = transport
             if local_address is not None:
@@ -223,25 +242,36 @@ async def generate_llm(
         metadata = {
             **response.safe_metadata(),
             "variant_numbers": numbers,
+            "position_ids": [position.id for position in chunk.positions],
             "completed_after_seconds": time.perf_counter() - started,
         }
         if response.outcome != "success":
             return None, metadata
         try:
-            return _parse_batch(plan, numbers, response.payload), metadata
+            return _parse_batch(chunk, numbers, response.payload), metadata
         except ValueError as error:
             return None, {**metadata, "outcome": "invalid_response", "error_code": str(error)}
 
-    outcomes = await asyncio.gather(*(dispatch(numbers) for numbers in groups))
+    outcomes = await asyncio.gather(*(dispatch(numbers, chunk) for numbers, chunk in groups))
     requests = [metadata for _, metadata in outcomes]
     elapsed = time.perf_counter() - started
     failures = [metadata["error_code"] or metadata["outcome"] for value, metadata in outcomes if value is None]
     if failures:
         raise GenerationError(failures[0], requests, elapsed)
-    variants = []
+    variants = {}
+    variant_ready_at = {}
     equations_by_task = {}
-    for value, _ in outcomes:
+    for value, metadata in outcomes:
         group_variants, sources = value
-        variants.extend(group_variants)
+        for variant in group_variants:
+            if variant.number in variants:
+                variants[variant.number].tasks.extend(variant.tasks)
+            else:
+                variants[variant.number] = variant
+            variant_ready_at[variant.number] = max(
+                metadata["completed_after_seconds"], variant_ready_at.get(variant.number, 0.0),
+            )
         equations_by_task.update(sources)
-    return GenerationResult(variants, equations_by_task, requests, elapsed)
+    return GenerationResult(
+        list(variants.values()), equations_by_task, requests, elapsed, min(variant_ready_at.values()),
+    )
