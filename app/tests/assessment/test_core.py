@@ -146,6 +146,9 @@ def test_full_variants_have_unique_conditions_and_correct_complete_keys(grade, t
                 answer = task.answer.strip("$").split(r",\quad ")
                 assert [part.partition("=")[0] for part in answer] == ["x_1", "x_2"]
                 assert [_evaluate(part.partition("=")[2], {}) for part in answer] == roots
+                if task.template == "quadratic_nonmonic_product":
+                    left = equation.partition("=")[0]
+                    assert all(_evaluate(left, {"x": root}) != 0 for root in roots)
             else:
                 assert task.answer == f"$x={roots[0]}$"
             rows = [equation]
@@ -164,6 +167,12 @@ def test_maximum_basic_quadratic_pack_and_local_replacement():
     replacement = replace(plan, variants, variants[0].id, first.id)
 
     assert len({task.condition for variant in variants for task in variant.tasks}) == 300
+    for variant in variants:
+        assert len({tuple(row[0] for row in task.math.solution) for task in variant.tasks}) == 20
+    for index in range(plan.task_count):
+        assert len({tuple(row[0] for row in variant.tasks[index].math.solution) for variant in variants}) == 15
+    assert replacement.math.solution not in [task.math.solution for task in variants[0].tasks]
+    assert replacement.math.solution not in [variant.tasks[0].math.solution for variant in variants]
     assert replacement.id == first.id
     assert replacement.position_id == first.position_id
     assert replacement.condition not in {task.condition for variant in variants for task in variant.tasks}
