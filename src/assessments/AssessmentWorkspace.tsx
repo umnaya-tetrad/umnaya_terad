@@ -74,7 +74,6 @@ function Setup({ api, created, open, back }: {
   function chooseMode(next: 'topic' | 'sample') {
     setMode(next)
     setError('')
-    if (next === 'topic' && grade > 9) setGrade(9)
   }
 
   async function prepare(event: FormEvent<HTMLFormElement>) {
@@ -150,7 +149,7 @@ function Setup({ api, created, open, back }: {
       <h2>Настройки работы</h2>
       <div className="assessment-modes" role="group" aria-label="Источник работы">
         <button type="button" aria-label="По теме" aria-pressed={mode === 'topic'} disabled={busy} onClick={() => chooseMode('topic')}>
-          <strong>По теме</strong><span>Выбрать тему из каталога</span>
+          <strong>По теме</strong><span>Выбрать или ввести тему</span>
         </button>
         <button type="button" aria-label="По образцу" aria-pressed={mode === 'sample'} disabled={busy} onClick={() => chooseMode('sample')}>
           <strong>По образцу</strong><span>Загрузить фото или PDF</span>
@@ -161,14 +160,14 @@ function Setup({ api, created, open, back }: {
           <select value={grade} disabled={busy} onChange={event => {
             setGrade(Number(event.target.value)); setTopic('')
           }}>
-            {(mode === 'sample' ? [7, 8, 9, 10, 11] : [7, 8, 9]).map(value => <option key={value} value={value}>{value} класс</option>)}
+            {[7, 8, 9, 10, 11].map(value => <option key={value} value={value}>{value} класс</option>)}
           </select>
         </label>
         {mode === 'topic' ? <label>Тема
           <select required disabled={busy || !topics} value={topic} onChange={event => setTopic(event.target.value as typeof topic)}>
             <option value="">{topics ? 'Выберите тему' : 'Загружаем темы…'}</option>
             {selectable.map(item => <option value={item.id} key={item.id}>{item.title}</option>)}
-            <option value="typed">Ввести название темы</option>
+            <option value="typed">Своя тема</option>
           </select>
         </label> : <label>Название работы
           <input value={title} maxLength={160} disabled={busy} placeholder="Например, уравнения и неравенства"
@@ -179,9 +178,9 @@ function Setup({ api, created, open, back }: {
         <p>{topicError}</p><button type="button" onClick={() => setLoadVersion(value => value + 1)}>Обновить список тем</button>
       </div>}
       {mode === 'topic' && topic === 'typed' && <label>Введите тему
-        <input required value={topicText} maxLength={160} placeholder="Например, квадратные уравнения" disabled={busy}
+        <input required value={topicText} maxLength={160} placeholder="Квадратные уравнения без Виета" disabled={busy}
           onChange={event => setTopicText(event.target.value)} />
-        <span className="help">Сейчас поддерживаются названия и синонимы тем из каталога.</span>
+        <span className="help">Можно указать тему и уточнить, какие задания включить и каким способом их решать.</span>
       </label>}
       {mode === 'sample' && <SampleInput api={api} sample={sample} onChange={setSample}
         disabled={pending !== null} onReading={setReading} />}
@@ -228,7 +227,7 @@ function Setup({ api, created, open, back }: {
       {plan.warnings.length > 0 && <div className="notice">{plan.warnings.map(warning => <p key={warning}>{warning}</p>)}</div>}
       {pending === 'create' && <div className="notice assessment-wait" role="status">
         <strong>Составляем варианты</strong>
-        <p className="help">{plan.topic_id === 'sample' ? 'Обработка образца и создание вариантов могут занять несколько минут.' : 'Как только варианты будут готовы, откроется предпросмотр.'}</p>
+        <p className="help">{plan.topic_id === 'sample' || plan.topic_id === 'free' ? 'Создание вариантов может занять несколько минут.' : 'Как только варианты будут готовы, откроется предпросмотр.'}</p>
       </div>}
       {error && <p className="notice danger" role="alert">{error}</p>}
       <div className="button-row">

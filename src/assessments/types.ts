@@ -1,5 +1,6 @@
 export type Difficulty = 'basic' | 'standard' | 'advanced'
 export type TopicId = 'linear_equations' | 'linear_systems' | 'quadratic_equations'
+type PlanTopicId = TopicId | 'sample' | 'free'
 
 export type AssessmentTopic = { id: TopicId; title: string; grades: number[]; aliases: string[] }
 export type SampleTask = { condition: string; guidance?: string | null }
@@ -15,8 +16,8 @@ export type AssessmentPlanRequest = {
 export type AssessmentPlan = {
   request: AssessmentPlanRequest
   title: string
-  topic_id: TopicId | 'sample'
-  positions: { id: string; topic_id: TopicId | 'sample'; difficulty: Difficulty; minutes: number; skill: string }[]
+  topic_id: PlanTopicId
+  positions: { id: string; topic_id: PlanTopicId; difficulty: Difficulty; minutes: number; skill: string }[]
   task_count: number
   distribution: Record<Difficulty, number>
   estimated_minutes: number
