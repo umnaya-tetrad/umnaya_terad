@@ -1,21 +1,25 @@
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from starlette.concurrency import run_in_threadpool
 
 from pilot.domain.access import Actor, get_services, require_actor
 from pilot.domain.errors import DomainError, not_found
 from pilot.domain.revision import MutationContext
 from pilot.domain.services import Services
+from pilot.processing.transport import AssessmentProviderConfig
 from pilot.services.application import existing_mutation, new_check_mutation, require_origin
 
 from . import repository, rules
 from .models import Plan, PlanRequest, Task, Variant
 from .planner import build_plan, catalog
 from .repository import Assessment, AssessmentSummary, require_teacher
+from .sample_generation import generate_sample
 
 
 router = APIRouter(prefix="/assessments")
@@ -60,7 +64,10 @@ def _plan(request: PlanRequest) -> Plan:
 
 
 def _plan_fingerprint(plan: Plan) -> str:
-    return repository.fingerprint(plan.model_dump(mode="json"))
+    canonical = plan.model_dump(mode="json")
+    if plan.request.sample is None:
+        canonical["request"].pop("sample")
+    return repository.fingerprint(canonical)
 
 
 def _private(response: Response) -> None:
@@ -110,14 +117,26 @@ async def plan(request: PlanRequest, response: Response, actor: CurrentActor) ->
 
 @router.post("", operation_id="createAssessment", status_code=201)
 async def create(body: CreateBody, response: Response, svc: Service, ctx: CreateContext) -> Assessment:
-    def generate() -> tuple[Plan, list[Variant]]:
+    async def generate(reserve_paid_attempt: Callable[[], Awaitable[None]]) -> tuple[Plan, list[Variant]]:
         plan = _plan(body.request)
         if _plan_fingerprint(plan) != body.plan_fingerprint:
             raise DomainError(409, "plan_changed", "Обновите и подтвердите состав работы.")
-        return plan, rules.generate(plan, variant_count=body.variant_count)
+        if plan.request.sample is None:
+            return plan, await run_in_threadpool(rules.generate, plan, variant_count=body.variant_count)
+        if not svc.settings.assessment_polza_enabled:
+            raise DomainError(503, "assessment_generation_unavailable", "Генерация по образцу пока недоступна.")
+        try:
+            config = AssessmentProviderConfig(api_key=svc.settings.polza_api_key, base_url=svc.settings.polza_base_url)
+        except ValueError:
+            raise DomainError(503, "assessment_generation_unavailable", "Генерация по образцу пока недоступна.") from None
+        await reserve_paid_attempt()
+        return plan, await generate_sample(plan, body.variant_count, config, transport=svc.http_transport)
 
+    payload = body.model_dump(mode="json")
+    if body.request.sample is None:
+        payload["request"].pop("sample")
     assessment = await repository.create_assessment(
-        svc.pool, ctx, body.model_dump(mode="json"), generate,
+        svc.pool, ctx, payload, generate,
     )
     return _versioned(response, assessment)
 
@@ -151,7 +170,7 @@ async def edit(
         task = _locate(assessment, variant_id, task_id)
         edited = Task.model_validate({
             **task.model_dump(), "condition": body.condition, "answer": body.answer,
-            "template": None, "math": None,
+            "template": None, "math": None, "source": None, "givens": None,
         })
         return _with_task(assessment, variant_id, edited)
 
@@ -171,6 +190,8 @@ async def replace(
 ) -> Assessment:
     def change(assessment: Assessment) -> tuple[Plan, list[Variant]]:
         _locate(assessment, variant_id, task_id)
+        if assessment.plan.request.sample is not None:
+            raise DomainError(409, "replacement_unavailable", "Задание по образцу можно отредактировать вручную.")
         try:
             replacement = rules.replace(
                 assessment.plan, assessment.variants, str(variant_id), str(task_id),

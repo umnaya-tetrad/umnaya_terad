@@ -5,22 +5,39 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 Difficulty = Literal["basic", "standard", "advanced"]
 TopicId = Literal["linear_equations", "linear_systems", "quadratic_equations"]
+PlanTopicId = TopicId | Literal["sample"]
 TaskCount = Annotated[int, Field(strict=True, ge=1, le=20)]
 VariantCount = Annotated[int, Field(strict=True, ge=1, le=15)]
+
+
+class SampleTask(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    condition: str = Field(min_length=1, max_length=1600)
+    guidance: str | None = Field(default=None, min_length=1, max_length=400)
 
 
 class PlanRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
-    grade: Annotated[int, Field(strict=True, ge=7, le=9)]
+    grade: Annotated[int, Field(strict=True, ge=7, le=11)]
     topic_id: TopicId | None = None
     topic_text: str | None = Field(default=None, min_length=1, max_length=160)
     duration_minutes: Annotated[int, Field(strict=True, ge=1, le=180)]
     difficulty: Difficulty
     task_count: TaskCount | None = None
+    sample: list[SampleTask] | None = Field(default=None, min_length=1, max_length=20)
 
     @model_validator(mode="after")
     def require_topic(self):
+        if self.sample is not None:
+            if self.topic_id is not None:
+                raise ValueError("В режиме по образцу укажите цель в названии работы, если это нужно.")
+            if self.task_count is not None and self.task_count != len(self.sample):
+                raise ValueError("Для работы по образцу количество заданий должно совпадать с образцом.")
+            return self
+        if self.grade > 9:
+            raise ValueError("Для 10–11 классов передайте задания из образца.")
         if self.topic_id is None and self.topic_text is None:
             raise ValueError("Укажите тему работы.")
         return self
@@ -35,7 +52,7 @@ class Topic(BaseModel):
 
 class Position(BaseModel):
     id: str
-    topic_id: TopicId
+    topic_id: PlanTopicId
     difficulty: Difficulty
     minutes: int
     skill: str
@@ -43,7 +60,7 @@ class Position(BaseModel):
 
 class Plan(BaseModel):
     request: PlanRequest
-    topic_id: TopicId
+    topic_id: PlanTopicId
     title: str
     positions: list[Position]
     task_count: TaskCount
@@ -68,6 +85,8 @@ class Task(BaseModel):
     answer: str
     template: str | None = None
     math: MathProblem | None = None
+    source: Literal["local", "llm"] | None = None
+    givens: dict | None = None
 
 
 class Variant(BaseModel):

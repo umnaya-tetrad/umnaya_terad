@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 from io import BytesIO
 from pathlib import Path
@@ -155,6 +156,99 @@ async def test_create_idempotency_owner_isolation_and_collection(api):
         cross_owner_create = await other.post(BASE, headers=headers, json=create_body)
         assert cross_owner_create.status_code == 201
         assert cross_owner_create.json()["id"] != created["id"]
+
+
+async def test_sample_generation_is_opt_in_and_persists_local_and_llm_tasks(api):
+    app, pool = api
+    body = {
+        "grade": 11, "topic_text": "Пробная работа", "difficulty": "standard", "duration_minutes": 35,
+        "sample": [
+            {"condition": "Решите $x^2-5x+6=0$.", "guidance": "Два действительных корня"},
+            {"condition": "Решите $x>1$."},
+        ],
+    }
+    calls = []
+
+    def provider(request):
+        wire = json.loads(request.content)
+        assert wire["model"] == "deepseek/deepseek-v4.1-flash"
+        slots = json.loads(wire["messages"][1]["content"])["slots"]
+        calls.append([slot["id"] for slot in slots])
+        items = [
+            {
+                "id": slot["id"], "mode": "template", "template_id": "equation",
+                "givens": {"left": "x**2", "right": str(9 * slot["variant_number"] ** 2)},
+            } if slot["position_id"] == "p1" else {
+                "id": slot["id"], "mode": "ready",
+                "condition": f"Решите $x>{slot['variant_number'] + 1}$.",
+                "answer": [rf"$({slot['variant_number'] + 1};+infty)$"],
+            } for slot in slots
+        ]
+        return httpx.Response(200, json={
+            "choices": [{"message": {"content": json.dumps({"items": items})}, "finish_reason": "stop"}],
+        })
+
+    async with _client(app) as teacher:
+        await _login(teacher)
+        plan, create_body = await _approve(teacher, body)
+        assert plan["topic_id"] == "sample" and plan["task_count"] == 2
+        disabled = await teacher.post(BASE, headers=_headers(), json=create_body)
+        assert disabled.status_code == 503
+        assert await pool.fetchval("SELECT count(*) FROM assessment_sets") == 0
+
+        service = app.state.pilot_services
+        service.settings = service.settings.model_copy(update={
+            "assessment_polza_enabled": True, "polza_api_key": "fixture-key",
+        })
+        service.http_transport = httpx.MockTransport(provider)
+        headers = _headers()
+        responses = await asyncio.gather(*(
+            teacher.post(BASE, headers=headers, json={**create_body, "variant_count": 2}) for _ in range(2)
+        ))
+        assert [response.status_code for response in responses] == [201, 201]
+        created = responses[0].json()
+        assert responses[1].json() == created
+        assert calls == [["v01-p1", "v01-p2", "v02-p1", "v02-p2"]]
+        assert await pool.fetchval("SELECT count(*) FROM assessment_sets") == 1
+        for variant in created["variants"]:
+            rule_task, ready_task = variant["tasks"]
+            assert rule_task["source"] == "local" and rule_task["givens"] is not None
+            assert ready_task["source"] == "llm" and ready_task["givens"] is None
+        path = f"{BASE}/{created['id']}/pdf"
+        for kind in ("student", "key"):
+            document = await teacher.get(f"{path}/{kind}")
+            assert document.status_code == 200 and document.content.startswith(b"%PDF-")
+
+
+async def test_unknown_sample_dispatch_does_not_repeat_with_same_key(api):
+    app, pool = api
+    service = app.state.pilot_services
+    service.settings = service.settings.model_copy(update={
+        "assessment_polza_enabled": True, "polza_api_key": "fixture-key",
+    })
+    calls = 0
+
+    def provider(_request):
+        nonlocal calls
+        calls += 1
+        raise httpx.ReadTimeout("uncertain inference outcome")
+
+    service.http_transport = httpx.MockTransport(provider)
+    async with _client(app) as teacher:
+        await _login(teacher)
+        _, body = await _approve(teacher, {
+            "grade": 10, "difficulty": "standard", "duration_minutes": 35,
+            "sample": [{"condition": "Решите $x>1$."}],
+        })
+        body["variant_count"] = 1
+        headers = _headers()
+        assert (await teacher.post(BASE, headers=headers, json=body)).status_code == 503
+        replay = await teacher.post(BASE, headers=headers, json=body)
+        assert replay.status_code == 409
+        assert replay.json()["error"]["code"] == "assessment_generation_unconfirmed"
+        assert calls == 1
+        assert await pool.fetchval("SELECT count(*) FROM assessment_sets") == 0
+        assert await pool.fetchval("SELECT count(*) FROM assessment_requests WHERE assessment_id IS NULL") == 1
 
 
 async def test_edits_replacement_reorder_and_revisions(api):

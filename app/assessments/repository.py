@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import datetime
 from hashlib import sha256
 import json
@@ -90,11 +90,13 @@ async def list_assessments(
     return [AssessmentSummary.model_validate(dict(row)) for row in rows]
 
 
+def _lock_key(context: MutationContext) -> str:
+    return f"assessments:{context.actor.user_id}:{context.idempotency_key}"
+
+
 async def _replay(
     connection: asyncpg.Connection, context: MutationContext, digest: str,
 ) -> Assessment | None:
-    lock_key = f"assessments:{context.actor.user_id}:{context.idempotency_key}"
-    await connection.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", lock_key)
     recorded = await connection.fetchrow(
         "SELECT fingerprint, assessment_id FROM assessment_requests WHERE owner_id=$1 AND request_key=$2",
         context.actor.user_id, context.idempotency_key,
@@ -105,11 +107,16 @@ async def _replay(
         raise DomainError(
             409, "idempotency_conflict", "Этот ключ уже используется для другого действия.",
         )
+    if recorded["assessment_id"] is None:
+        raise DomainError(
+            409, "assessment_generation_unconfirmed",
+            "Предыдущая попытка не сохранила комплект. Для нового запуска подтвердите создание еще раз.",
+        )
     return await _select(connection, context.actor, recorded["assessment_id"])
 
 
 async def _record(
-    connection: asyncpg.Connection, context: MutationContext, digest: str, assessment_id: UUID,
+    connection: asyncpg.Connection, context: MutationContext, digest: str, assessment_id: UUID | None,
 ) -> None:
     await connection.execute(
         """
@@ -127,26 +134,46 @@ def _variants_json(variants: list[Variant]) -> str:
 
 async def create_assessment(
     pool: asyncpg.Pool, context: MutationContext, payload: dict,
-    generate: Callable[[], tuple[Plan, list[Variant]]],
+    generate: Callable[[Callable[[], Awaitable[None]]], Awaitable[tuple[Plan, list[Variant]]]],
 ) -> Assessment:
     require_teacher(context.actor)
     digest = fingerprint({"operation": "create", "payload": payload})
-    async with pool.acquire() as connection, connection.transaction():
-        replay = await _replay(connection, context, digest)
-        if replay is not None:
-            return replay
-        plan, variants = await run_in_threadpool(generate)
-        assessment_id = uuid4()
-        row = await connection.fetchrow(
-            """
-            INSERT INTO assessment_sets (id, owner_id, plan, variants)
-            VALUES ($1, $2, $3::jsonb, $4::jsonb)
-            RETURNING *
-            """,
-            assessment_id, context.actor.user_id, plan.model_dump_json(), _variants_json(variants),
-        )
-        await _record(connection, context, digest, assessment_id)
-        return _read(row)
+    lock_key = _lock_key(context)
+    async with pool.acquire() as connection:
+        # Serialize retries for the same key without keeping a transaction open during generation.
+        await connection.execute("SELECT pg_advisory_lock(hashtextextended($1, 0))", lock_key)
+        try:
+            replay = await _replay(connection, context, digest)
+            if replay is not None:
+                return replay
+            reserved = False
+
+            async def reserve_paid_attempt() -> None:
+                nonlocal reserved
+                await _record(connection, context, digest, None)
+                reserved = True
+
+            plan, variants = await generate(reserve_paid_attempt)
+            assessment_id = uuid4()
+            async with connection.transaction():
+                row = await connection.fetchrow(
+                    """
+                    INSERT INTO assessment_sets (id, owner_id, plan, variants)
+                    VALUES ($1, $2, $3::jsonb, $4::jsonb)
+                    RETURNING *
+                    """,
+                    assessment_id, context.actor.user_id, plan.model_dump_json(), _variants_json(variants),
+                )
+                if reserved:
+                    await connection.execute(
+                        "UPDATE assessment_requests SET assessment_id=$3 WHERE owner_id=$1 AND request_key=$2",
+                        context.actor.user_id, context.idempotency_key, assessment_id,
+                    )
+                else:
+                    await _record(connection, context, digest, assessment_id)
+            return _read(row)
+        finally:
+            await connection.execute("SELECT pg_advisory_unlock(hashtextextended($1, 0))", lock_key)
 
 
 async def update_assessment(
@@ -161,6 +188,7 @@ async def update_assessment(
         "payload": payload,
     })
     async with pool.acquire() as connection, connection.transaction():
+        await connection.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", _lock_key(context))
         replay = await _replay(connection, context, digest)
         if replay is not None:
             return replay

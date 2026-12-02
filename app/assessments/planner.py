@@ -92,6 +92,25 @@ def _levels(count: int, difficulty: Difficulty) -> list[Difficulty]:
 
 
 def build_plan(request: PlanRequest) -> Plan:
+    if request.sample is not None:
+        count = len(request.sample)
+        reserve = max(1, request.duration_minutes // 10)
+        per_task, remaining = divmod(max(count, request.duration_minutes - reserve), count)
+        return Plan(
+            request=request,
+            topic_id="sample",
+            title=request.topic_text or "Работа по образцу",
+            positions=[Position(
+                id=f"p{index + 1}", topic_id="sample", difficulty=request.difficulty,
+                minutes=per_task + (index < remaining),
+                skill=f"Сохранить проверяемое умение задания {index + 1} из образца.",
+            ) for index in range(count)],
+            task_count=count,
+            distribution={level: count if level == request.difficulty else 0 for level in DIFFICULTIES},
+            estimated_minutes=per_task * count + remaining + reserve,
+            reserve_minutes=reserve,
+            warnings=["Время и сложность заданий по образцу указаны ориентировочно."],
+        )
     topic = _resolve_topic(request)
     reserve = max(1, request.duration_minutes // 10)
     available = request.duration_minutes - reserve

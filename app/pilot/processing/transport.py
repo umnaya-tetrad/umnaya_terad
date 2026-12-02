@@ -5,18 +5,20 @@ The durable caller owns dispatch guards, reservations, publication and retries.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from decimal import Decimal, InvalidOperation
 import json
 import math
 import re
 import time
-from typing import Any, Mapping
+from typing import Any, ClassVar, Mapping
 
 import httpx
 
 MODEL = "google/gemini-3.8-flash"
 PROVIDER = "google-ai-studio/flex"
+ASSESSMENT_MODEL = "deepseek/deepseek-v4.1-flash"
+ASSESSMENT_PROVIDER = "baidu/fp8"
 
 
 def strict_json(value: str | bytes) -> Any:
@@ -34,6 +36,7 @@ def strict_json(value: str | bytes) -> Any:
 
 @dataclass(frozen=True)
 class ProviderConfig:
+    profile: ClassVar[tuple[str, str]] = (MODEL, PROVIDER)
     api_key: str = field(repr=False)
     base_url: str = "https://polza.ai/api/v1"
     model: str = MODEL
@@ -51,7 +54,7 @@ class ProviderConfig:
         url = httpx.URL(self.base_url)
         if url.scheme != "https" or not url.host or url.username or url.password or url.query or url.fragment:
             raise ValueError("Invalid Polza HTTPS endpoint")
-        if self.model != MODEL or self.provider != PROVIDER:
+        if (self.model, self.provider) != self.profile:
             raise ValueError("Unverified model/provider profile")
         if type(self.max_completion_tokens) is not int or not 1 <= self.max_completion_tokens <= 25000:
             raise ValueError("Invalid completion cap")
@@ -66,7 +69,20 @@ class ProviderConfig:
     def from_settings(cls, settings):
         def get(name, default):
             return settings.get(name, default) if isinstance(settings, Mapping) else getattr(settings, name, default)
-        return cls(**{name: get("polza_" + name, "" if name == "api_key" else f.default) for name, f in cls.__dataclass_fields__.items()})
+        return cls(**{f.name: get("polza_" + f.name, "" if f.name == "api_key" else f.default) for f in fields(cls)})
+
+
+@dataclass(frozen=True)
+class AssessmentProviderConfig(ProviderConfig):
+    profile: ClassVar[tuple[str, str]] = (ASSESSMENT_MODEL, ASSESSMENT_PROVIDER)
+    model: str = ASSESSMENT_MODEL
+    provider: str = ASSESSMENT_PROVIDER
+    max_completion_tokens: int = 10000
+    timeout_seconds: float = 90
+    connect_timeout_seconds: float = 12
+    max_price_prompt: float = 10
+    max_price_completion: float = 35
+    max_price_image: float = 0
 
 
 @dataclass
