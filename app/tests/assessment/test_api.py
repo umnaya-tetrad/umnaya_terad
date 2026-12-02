@@ -9,9 +9,10 @@ from fastapi import FastAPI
 import httpx
 import pytest
 import pytest_asyncio
-from pypdf import PdfReader
+from pypdf import PdfReader, PdfWriter
 
 from config import Settings
+from assessments.paper_worker import run_once as run_paper_job
 from pilot.domain import auth
 from pilot.domain.errors import install_error_handlers
 from pilot.domain.migrate import migrate
@@ -546,6 +547,95 @@ async def test_instructed_replacement_updates_keys_and_selected_scope(api):
             release.set()
         assert (await pending).json()["error"]["code"] == "revision_conflict"
         assert (await teacher.get(resource)).json() == manual_edit.json()
+
+
+async def test_paper_run_qr_mixed_order_spares_access_and_background_review(api):
+    app, pool = api
+    app_services = app.state.pilot_services
+    async with _client(app) as teacher, _client(app) as other:
+        await _login(teacher)
+        await _login(other, "assessment_teacher_b")
+        _, body = await _approve(teacher, {**TOPIC_REQUEST, "task_count": 1})
+        work = (await teacher.post(BASE, headers=_headers(), json={**body, "variant_count": 2})).json()
+        runs = f"{BASE}/{work['id']}/print-runs"
+        issue = {"copies": 1, "spares": 1}
+        assert (await teacher.post(runs, headers=_headers(1), json=issue)).status_code == 403
+        teacher_id = await pool.fetchval("SELECT id FROM users WHERE username='assessment_teacher_a'")
+        other_id = await pool.fetchval("SELECT id FROM users WHERE username='assessment_teacher_b'")
+        app_services.settings = app_services.settings.model_copy(update={
+            "assessment_print_enabled": True, "assessment_print_teacher_ids": f"{teacher_id},{other_id}",
+            "polza_api_key": "test-key",
+        })
+        assert (await other.get(runs)).status_code == 404
+        headers = _headers(1)
+        created = await teacher.post(runs, headers=headers, json=issue)
+        assert created.status_code == 201, created.text
+        run = runs + "/" + created.json()["id"]
+        details = (await teacher.get(run)).json()
+        student_code, = details["student_codes"]
+        assert len(student_code) == 4 and student_code.isdigit()
+        original = await teacher.get(f"{run}/pdf")
+        assert original.status_code == 200 and len(PdfReader(BytesIO(original.content)).pages) == 1
+        assert not any(word in PdfReader(BytesIO(original.content)).pages[0].extract_text() for word in (
+            "УМНАЯ ТЕТРАДЬ", work["plan"]["title"],
+        ))
+        more_key = _headers()
+        more = await teacher.post(f"{run}/spares", headers=more_key, json={"count": 1})
+        assert more.status_code == 201 and more.content.startswith(b"%PDF-")
+        again = await teacher.post(f"{run}/spares", headers=more_key, json={"count": 1})
+        assert again.content == more.content
+        assert (await teacher.post(runs, headers=headers, json=issue)).json() == created.json()
+
+        writer = PdfWriter()
+        writer.append(BytesIO(more.content))
+        writer.append(BytesIO(original.content))
+        data = BytesIO()
+        writer.write(data)
+        files = [("files", ("stack.pdf", data.getvalue(), "application/pdf"))]
+        uploaded = await teacher.post(f"{run}/scans", headers=_headers(), files=files)
+        assert uploaded.status_code == 201, uploaded.text
+        assert uploaded.json() == {"matched_qr": 2, "needs_review": 0, "duplicates": 0}
+        repeated = await teacher.post(f"{run}/scans", headers=_headers(), files=files)
+        assert repeated.json()["duplicates"] == 2
+        assert (await other.get(run)).status_code == 404
+
+        def replies(request):
+            wire = json.loads(request.content)
+            if wire["response_format"]["type"] == "json_object":
+                spare = "Часть №" in wire["messages"][0]["content"][0]["text"]
+                payload = {"student_code": student_code, "task_number": 1 if spare else None,
+                           "continuation_number": 1 if spare else None}
+            else:
+                context = json.loads(wire["messages"][1]["content"][0]["text"])
+                assert context["pages"] == [
+                    {"photo_index": 1, "assignments": [1], "continuation": None},
+                    {"photo_index": 2, "assignments": [1], "continuation": 1},
+                ]
+                payload = {"schema_version": "page-check/1.2", "status": "ok", "message": "", "tasks": [{
+                    "task_id": "1", "locator": "Задание 1", "photo_indices": [1, 2],
+                    "condition": context["assignments"][0]["condition"], "result": "not_assessed",
+                    "completeness": "incomplete", "detail_level": "unknown", "omitted_steps_note": "",
+                    "completeness_note": "", "evidence": [], "first_error": None, "uncheckable_reason": "Решение пустое.",
+                }]}
+            return httpx.Response(200, json={
+                "choices": [{"finish_reason": "stop", "message": {"content": json.dumps(payload)}}],
+            })
+
+        app_services.http_transport = httpx.MockTransport(replies)
+        assert all(await asyncio.gather(run_paper_job(app_services), run_paper_job(app_services)))
+        details = (await teacher.get(run)).json()
+        copy, = details["copies"]
+        assert copy["state"] == "assembled" and copy["continuations"] == 1
+        first_scan = details["scans"][0]
+        image = f"{run}/scans/{first_scan['id']}/image"
+        assert (await teacher.get(image)).status_code == 200
+        assert (await other.get(image)).status_code == 404
+        assert (await teacher.post(f"{run}/review", headers=_headers())).status_code == 202
+        assert (await teacher.post(f"{run}/review", headers=_headers())).status_code == 202
+        assert await run_paper_job(app_services)
+        assert not await run_paper_job(app_services)
+        review, = (await teacher.get(run)).json()["copies"][0]["reviews"]
+        assert review["status"] == "ready" and review["report"]["tasks"][0]["task_id"] == "1"
 
 
 async def test_migration_adds_tables_without_modifying_existing_accounts(pg_factory, tmp_path):

@@ -5,6 +5,7 @@ import pytest
 from pypdf import PdfReader
 from reportlab.lib.pagesizes import A4
 
+from assessments.paper_pdf import render_papers
 from assessments.pdf import render_pdf
 
 
@@ -106,3 +107,19 @@ def test_twenty_equations_fit_a4_with_one_instruction_per_variant(assessment):
     key = _read(assessment, "key")
     assert len(key.pages) <= 2
     assert "Решите" not in "\n".join(page.extract_text() for page in key.pages)
+
+
+def test_paper_preserves_long_condition_and_places_solution_on_its_own_page(assessment):
+    task = assessment.variants[0].tasks[0]
+    lines = [f"Строка {index}. Условия." for index in range(1, 67)]
+    task.condition = "\n".join(lines)
+    assessment.variants[0].tasks = [task]
+    assessment.variants = assessment.variants[:1]
+
+    content, _, manifest = render_papers(assessment, copies=1, spares=0)
+    pages = [page.extract_text() for page in PdfReader(BytesIO(content)).pages]
+    assert len(pages) == len(manifest) == 3
+    assert all(line in "".join(pages) for line in lines)
+    assert "Задание 1. Место для решения" in pages[-1]
+    assert "Уравнения и системы" not in "".join(pages)
+    assert all(page.task_numbers == (1,) for page in manifest)

@@ -18,6 +18,7 @@ from pilot.services.application import existing_mutation, new_check_mutation, re
 from . import repository, rules
 from .models import Plan, PlanRequest, Task, Variant
 from .planner import build_plan, catalog
+from .paper_routes import router as paper_router
 from .repository import Assessment, AssessmentSummary, require_teacher
 from .sample_generation import generate_free_topic, generate_sample
 from .sample_upload import router as sample_upload_router
@@ -26,6 +27,7 @@ from .task_replacement import replace_tasks
 
 router = APIRouter(prefix="/assessments")
 router.include_router(sample_upload_router)
+router.include_router(paper_router)
 CurrentActor = Annotated[Actor, Depends(require_actor)]
 Service = Annotated[Services, Depends(get_services)]
 CreateContext = Annotated[MutationContext, Depends(new_check_mutation)]

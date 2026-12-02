@@ -86,7 +86,12 @@ async def main():
             if not await healthcheck(svc):
                 raise SystemExit(1)
         else:
-            await run_forever(svc)
+            if settings.assessment_print_enabled and svc.mode == "polza":
+                from assessments.paper_worker import run as run_papers
+
+                await asyncio.gather(run_forever(svc), run_papers(svc))
+            else:
+                await run_forever(svc)
     finally:
         await pool.close()
 

@@ -22,6 +22,8 @@ class Settings(BaseSettings):
     polza_max_price_completion: float = 250
     polza_max_price_image: float = 50
     assessment_polza_enabled: bool = False
+    assessment_print_enabled: bool = False
+    assessment_print_teacher_ids: str = ""
     database_url: str = Field(default="", repr=False)
     visitor_cookie_secret: str = Field(default="local-development-only-change-me", repr=False)
     visitor_cookie_secure: bool = False
