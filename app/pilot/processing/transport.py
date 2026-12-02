@@ -37,6 +37,7 @@ def strict_json(value: str | bytes) -> Any:
 @dataclass(frozen=True)
 class ProviderConfig:
     profile: ClassVar[tuple[str, str]] = (MODEL, PROVIDER)
+    completion_token_limit: ClassVar[int] = 25_000
     api_key: str = field(repr=False)
     base_url: str = "https://polza.ai/api/v1"
     model: str = MODEL
@@ -56,7 +57,7 @@ class ProviderConfig:
             raise ValueError("Invalid Polza HTTPS endpoint")
         if (self.model, self.provider) != self.profile:
             raise ValueError("Unverified model/provider profile")
-        if type(self.max_completion_tokens) is not int or not 1 <= self.max_completion_tokens <= 25000:
+        if type(self.max_completion_tokens) is not int or not 1 <= self.max_completion_tokens <= self.completion_token_limit:
             raise ValueError("Invalid completion cap")
         for value in (self.timeout_seconds, self.connect_timeout_seconds):
             if isinstance(value, bool) or not math.isfinite(value) or value <= 0:
@@ -75,10 +76,11 @@ class ProviderConfig:
 @dataclass(frozen=True)
 class AssessmentProviderConfig(ProviderConfig):
     profile: ClassVar[tuple[str, str]] = (ASSESSMENT_MODEL, ASSESSMENT_PROVIDER)
+    completion_token_limit: ClassVar[int] = 50_000
     model: str = ASSESSMENT_MODEL
     provider: str = ASSESSMENT_PROVIDER
-    max_completion_tokens: int = 10000
-    timeout_seconds: float = 90
+    max_completion_tokens: int = 50_000
+    timeout_seconds: float = 300
     connect_timeout_seconds: float = 12
     max_price_prompt: float = 10
     max_price_completion: float = 35

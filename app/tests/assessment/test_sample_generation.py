@@ -8,7 +8,7 @@ from assessments import sample_generation
 from assessments.models import PlanRequest
 from assessments.planner import build_plan
 from pilot.domain.errors import DomainError
-from pilot.processing.transport import AssessmentProviderConfig
+from pilot.processing.transport import AssessmentProviderConfig, ProviderConfig, request_base
 
 
 @pytest.fixture
@@ -31,7 +31,17 @@ def _request_data(request):
     body = json.loads(request.content)
     assert body["model"] == "deepseek/deepseek-v4.1-flash"
     assert body["provider"]["only"] == ["baidu/fp8"]
+    assert body["max_completion_tokens"] == 50_000
+    assert request.extensions["timeout"]["read"] == 300
     return json.loads(body["messages"][1]["content"])
+
+
+def test_deepseek_has_its_own_output_cap(config):
+    assert request_base(config)["max_completion_tokens"] == 50_000
+    with pytest.raises(ValueError, match="completion cap"):
+        AssessmentProviderConfig(api_key="fixture-key", max_completion_tokens=50_001)
+    with pytest.raises(ValueError, match="completion cap"):
+        ProviderConfig(api_key="fixture-key", max_completion_tokens=50_000)
 
 
 def _response(items):
