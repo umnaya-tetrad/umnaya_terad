@@ -7,6 +7,7 @@
 | [pilot/](pilot/README.md) | Согласованные требования R01–R83, пользовательский поток, формулы, технический план, этапы и приемка |
 | [pilot/AI_INTEGRATION.md](pilot/AI_INTEGRATION.md), [pilot/ai/](pilot/ai/README.md) | Проверенный промпт, контракт и reference-адаптер, параметры и границы локального эксперимента; поток комплектов R81 |
 | [pilot/AI_ANALYTICS.md](pilot/AI_ANALYTICS.md) | Контракт отдельной AI-сводки класса R83/Q49, реализованный backend и отдельный text-only live smoke |
+| [assessment-generation/](assessment-generation/README.md) | Составление контрольных и самостоятельных работ. Концепт, обзор аналогов и вопросы к ТЗ |
 | [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md), [PRODUCT_DESCRIPTION.md](PRODUCT_DESCRIPTION.md), [SCHOOL_PROCESS.md](SCHOOL_PROCESS.md) | Общая концепция, контекст команды и школьный маршрут; раздел 1 контекста актуализирован |
 | [docs/](docs/KNOWLEDGE_MAP.md) | Карта источников, статический аудит исходного кода, интеграционная передача и архив ранних планов |
 | [research-garden/](research-garden/README.md) | Датированные исследования, источники, школьные материалы и диаграммы |
