@@ -19,7 +19,7 @@ from . import repository, rules
 from .models import Plan, PlanRequest, Task, Variant
 from .planner import build_plan, catalog
 from .repository import Assessment, AssessmentSummary, require_teacher
-from .sample_generation import generate_sample
+from .sample_generation import generate_free_topic, generate_sample
 from .sample_upload import router as sample_upload_router
 from .task_replacement import replace_tasks
 
@@ -131,16 +131,18 @@ async def create(body: CreateBody, response: Response, svc: Service, ctx: Create
         plan = _plan(body.request)
         if _plan_fingerprint(plan) != body.plan_fingerprint:
             raise DomainError(409, "plan_changed", "Обновите и подтвердите состав работы.")
-        if plan.request.sample is None:
+        if plan.topic_id not in {"sample", "free"}:
             return plan, await run_in_threadpool(rules.generate, plan, variant_count=body.variant_count)
+        operation = "Генерация по своей теме" if plan.topic_id == "free" else "Генерация по образцу"
         if not svc.settings.assessment_polza_enabled:
-            raise DomainError(503, "assessment_generation_unavailable", "Генерация по образцу пока недоступна.")
+            raise DomainError(503, "assessment_generation_unavailable", f"{operation} пока недоступна.")
         try:
             config = AssessmentProviderConfig(api_key=svc.settings.polza_api_key, base_url=svc.settings.polza_base_url)
         except ValueError:
-            raise DomainError(503, "assessment_generation_unavailable", "Генерация по образцу пока недоступна.") from None
+            raise DomainError(503, "assessment_generation_unavailable", f"{operation} пока недоступна.") from None
         await reserve_paid_attempt()
-        return plan, await generate_sample(plan, body.variant_count, config, transport=svc.http_transport)
+        generate_variants = generate_free_topic if plan.topic_id == "free" else generate_sample
+        return plan, await generate_variants(plan, body.variant_count, config, transport=svc.http_transport)
 
     payload = body.model_dump(mode="json")
     if body.request.sample is None:

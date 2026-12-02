@@ -220,6 +220,66 @@ async def test_sample_generation_is_opt_in_and_persists_local_and_llm_tasks(api)
             assert document.status_code == 200 and document.content.startswith(b"%PDF-")
 
 
+async def test_free_topic_uses_hybrid_but_exact_alias_still_uses_rules(api):
+    app, _ = api
+    service = app.state.pilot_services
+    service.settings = service.settings.model_copy(update={
+        "assessment_polza_enabled": True, "polza_api_key": "fixture-key",
+    })
+    requests = []
+
+    def provider(request):
+        wire = json.loads(request.content)
+        assert wire["model"] == "deepseek/deepseek-v4.1-flash"
+        data = json.loads(wire["messages"][1]["content"])
+        requests.append(data)
+        items = []
+        for slot in data["slots"]:
+            value = slot["variant_number"] + 3
+            if data["topic"] == "Логарифмы":
+                items.append({
+                    "id": slot["id"], "mode": "template", "template_id": "equation",
+                    "givens": {"left": "log(x,2)", "right": str(value)},
+                })
+            else:
+                items.append({
+                    "id": slot["id"], "mode": "ready",
+                    "condition": f"Решите через дискриминант $x^2-{value**2}=0$.",
+                    "answer": [f"$x=\\pm {value}$"],
+                })
+        return httpx.Response(200, json={
+            "choices": [{"message": {"content": json.dumps({"items": items})}, "finish_reason": "stop"}],
+        })
+
+    service.http_transport = httpx.MockTransport(provider)
+    async with _client(app) as teacher:
+        await _login(teacher)
+        _, rules_body = await _approve(teacher)
+        exact = await teacher.post(BASE, headers=_headers(), json={**rules_body, "variant_count": 1})
+        assert exact.status_code == 201
+        assert exact.json()["plan"]["topic_id"] == "quadratic_equations"
+        assert requests == []
+        for grade, topic, source in (
+            (10, "Логарифмы", "local"),
+            (8, "Квадратные уравнения без Виета", "llm"),
+        ):
+            n = len(requests)
+            plan, body = await _approve(teacher, {
+                **TOPIC_REQUEST, "grade": grade, "topic_text": topic, "task_count": 1,
+            })
+            assert plan["title"] == topic and plan["topic_id"] == "free"
+            assert len(requests) == n
+            reply = await teacher.post(BASE, headers=_headers(), json={**body, "variant_count": 2})
+            assert reply.status_code == 201, reply.text
+            tasks = [variant["tasks"][0] for variant in reply.json()["variants"]]
+            assert all(task["source"] == source and task["answer"] for task in tasks)
+            query, = requests[n:]
+            assert query["topic"] == topic
+            assert query["grade"] == grade
+            assert query["positions"][0]["id"] == "p1"
+            assert "references" not in query
+
+
 async def test_unknown_sample_dispatch_does_not_repeat_with_same_key(api):
     app, pool = api
     service = app.state.pilot_services

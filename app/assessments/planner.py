@@ -31,6 +31,7 @@ _MINUTES: dict[TopicId, dict[Difficulty, int]] = {
     "linear_systems": dict(zip(DIFFICULTIES, (4, 6, 9))),
     "quadratic_equations": dict(zip(DIFFICULTIES, (4, 5, 8))),
 }
+_FREE_MINUTES = dict(zip(DIFFICULTIES, (4, 6, 9)))
 _SKILLS: dict[TopicId, dict[Difficulty, str]] = {
     "linear_equations": dict(zip(DIFFICULTIES, (
         "Найти единственный корень линейного уравнения одним обратным действием.",
@@ -58,7 +59,7 @@ def _normalize(text: str) -> str:
     return " ".join(re.findall(r"\w+", text.casefold().replace("ё", "е")))
 
 
-def _resolve_topic(request: PlanRequest) -> Topic:
+def _resolve_topic(request: PlanRequest) -> Topic | None:
     selected = next((topic for topic in _TOPICS if topic.id == request.topic_id), None)
     if request.topic_text is not None:
         normalized = _normalize(request.topic_text)
@@ -68,10 +69,10 @@ def _resolve_topic(request: PlanRequest) -> Topic:
             )),
             None,
         )
-        if match is None:
-            raise ValueError("Эта формулировка темы пока недоступна. Выберите тему из каталога.")
-        if selected is not None and selected != match:
+        if selected is not None and match is not None and selected != match:
             raise ValueError("Выбранная тема и введенное название относятся к разным темам.")
+        if match is None or (selected is None and request.grade not in match.grades):
+            return None
         selected = match
     if selected is None or request.grade not in selected.grades:
         raise ValueError("Эта тема недоступна для выбранного класса.")
@@ -114,7 +115,7 @@ def build_plan(request: PlanRequest) -> Plan:
     topic = _resolve_topic(request)
     reserve = max(1, request.duration_minutes // 10)
     available = request.duration_minutes - reserve
-    minutes = _MINUTES[topic.id]
+    minutes = _MINUTES[topic.id] if topic else _FREE_MINUTES
     count = request.task_count
     if count is None:
         count = next((
@@ -126,19 +127,21 @@ def build_plan(request: PlanRequest) -> Plan:
     distribution = Counter(levels)
     estimated = sum(minutes[level] for level in levels) + reserve
     warnings = []
+    if topic is None:
+        warnings.append("Для своей темы время на задания указано ориентировочно.")
     if estimated > request.duration_minutes:
         warnings.append("По оценке задания и время на перепроверку не помещаются в выбранную длительность.")
     return Plan(
         request=request,
-        topic_id=topic.id,
-        title=topic.title,
+        topic_id=topic.id if topic else "free",
+        title=topic.title if topic else request.topic_text,
         positions=[
             Position(
                 id=f"p{number}",
-                topic_id=topic.id,
+                topic_id=topic.id if topic else "free",
                 difficulty=level,
                 minutes=minutes[level],
-                skill=_SKILLS[topic.id][level],
+                skill=_SKILLS[topic.id][level] if topic else request.topic_text,
             )
             for number, level in enumerate(levels, start=1)
         ],

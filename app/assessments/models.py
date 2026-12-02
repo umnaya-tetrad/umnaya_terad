@@ -5,7 +5,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 Difficulty = Literal["basic", "standard", "advanced"]
 TopicId = Literal["linear_equations", "linear_systems", "quadratic_equations"]
-PlanTopicId = TopicId | Literal["sample"]
+PlanTopicId = TopicId | Literal["sample", "free"]
 TaskCount = Annotated[int, Field(strict=True, ge=1, le=20)]
 VariantCount = Annotated[int, Field(strict=True, ge=1, le=15)]
 
@@ -36,8 +36,6 @@ class PlanRequest(BaseModel):
             if self.task_count is not None and self.task_count != len(self.sample):
                 raise ValueError("Для работы по образцу количество заданий должно совпадать с образцом.")
             return self
-        if self.grade > 9:
-            raise ValueError("Для 10–11 классов передайте задания из образца.")
         if self.topic_id is None and self.topic_text is None:
             raise ValueError("Укажите тему работы.")
         return self

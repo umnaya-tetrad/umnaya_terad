@@ -60,6 +60,38 @@ def test_local_and_llm_renderings_of_an_equation_share_duplicate_key():
 
 
 @pytest.mark.asyncio
+async def test_custom_topic_retries_identical_equations_with_different_wording(config):
+    plan = build_plan(PlanRequest(
+        grade=8, duration_minutes=25, difficulty="standard", task_count=1,
+        topic_text="Квадратные уравнения без Виета",
+    ))
+    requests = []
+
+    def handler(request):
+        body = _request_data(request)
+        requests.append(body)
+        slots = body["slots"]
+        rows = [
+            {"id": slot["id"], "mode": "ready", "condition": condition, "answer": [answer]}
+            for slot, condition, answer in zip(
+                slots,
+                ["Решите через дискриминант $x^2=9$.", "Реши через дискриминант без Виета $$x^2 = 9$$"]
+                if len(requests) == 1 else ["Решите через дискриминант $x^2=25$."],
+                ["$x=\\pm3$"] * 2 if len(requests) == 1 else ["$x=\\pm5$"],
+                strict=True,
+            )
+        ]
+        return _response(rows)
+
+    variants = await sample_generation.generate_free_topic(plan, 2, config, transport=httpx.MockTransport(handler))
+
+    assert [len(request["slots"]) for request in requests] == [2, 1]
+    assert requests[1]["slots"][0]["id"] == "v02-p1"
+    assert requests[1]["avoid"]["p1"] == [variants[0].tasks[0].condition]
+    assert "x^2=25" in variants[1].tasks[0].condition
+
+
+@pytest.mark.asyncio
 async def test_single_ready_item_without_array_wrapper_is_retained(config):
     plan = build_plan(PlanRequest(
         grade=11, duration_minutes=25, difficulty="standard", sample=[{"condition": "Решите неравенство."}],

@@ -63,11 +63,19 @@ def test_catalog_and_free_topic_normalization():
 @pytest.mark.parametrize("changes", [
     {"grade": 7},
     {"topic_text": "Линейные системы"},
-    {"topic_text": "Квадратные уравнения с комплексными корнями"},
 ])
 def test_unavailable_or_conflicting_topic_is_not_silently_substituted(changes):
     with pytest.raises(ValueError):
         build_plan(_request(**changes))
+
+
+@pytest.mark.parametrize(("grade", "topic"), [(10, "Логарифмы"), (8, "Квадратные уравнения без Виета")])
+def test_custom_topic_keeps_the_full_request(grade, topic):
+    plan = build_plan(_request(grade=grade, topic_id=None, topic_text=topic))
+    assert plan.topic_id == "free"
+    assert plan.title == plan.request.topic_text == topic
+    assert plan.task_count == sum(plan.distribution.values())
+    assert plan.estimated_minutes <= 40
 
 
 @pytest.mark.parametrize("changes", [
