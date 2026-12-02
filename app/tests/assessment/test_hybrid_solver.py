@@ -46,6 +46,14 @@ def test_logarithm_rendering_preserves_the_base_and_exponent():
     assert "^{2}" in result["latex"]
 
 
+def test_reciprocal_does_not_render_as_a_mixed_number():
+    result = solve_draft({"kind": "equation", "left": "1/x**2-1/x-6", "right": "0"})
+
+    assert result["answer"] == ["-1/2", "1/3"]
+    assert r"\frac{1}{x^{2}}" in result["latex"]
+    assert r"1 \frac{1}" not in result["latex"]
+
+
 @pytest.mark.parametrize(
     ("left", "right", "status"),
     [

@@ -84,7 +84,15 @@ def _formula_flowable(latex: str, style: ParagraphStyle):
     return drawing
 
 
+def _inline_scalar(match: re.Match[str]) -> str:
+    value = next(group for group in match.groups() if group is not None).strip()
+    if re.fullmatch(r"[+\-−]?\d+(?:[.,]\d+)?", value):
+        return value.replace("-", "−")
+    return match[0]
+
+
 def _task_flowables(number: int, text: str, style: ParagraphStyle) -> list:
+    text = MATH_DELIMITERS.sub(_inline_scalar, text)
     items = []
     prefix = f"{number}. "
     end = 0
@@ -95,9 +103,10 @@ def _task_flowables(number: int, text: str, style: ParagraphStyle) -> list:
         prefix = ""
         latex = next(group for group in match.groups() if group is not None)
         end = match.end()
-        if text[end:].strip() == ".":
-            latex += "."
-            end = len(text)
+        punctuation = re.match(r"\s*([.,:;])(?=\s|$)", text[end:])
+        if punctuation:
+            latex += punctuation[1]
+            end += punctuation.end()
         items.append(_formula_flowable(latex, style))
     tail = (prefix + text[end:]).strip()
     if tail:
@@ -144,6 +153,7 @@ def render_pdf(assessment: Assessment, document: PdfDocument) -> bytes:
     if document == "key":
         story.append(_paragraph(f"Ответы · {assessment.plan.title}", title))
     for variant in assessment.variants:
+        key_group = []
         compact_formulas = None
         compact_style = key_body
         if document == "student":
@@ -178,9 +188,12 @@ def render_pdf(assessment: Assessment, document: PdfDocument) -> bytes:
                     group.insert(0, _paragraph("Решите уравнения", body))
             if number == 1:
                 group.insert(0, _paragraph(f"Вариант {variant.number}", heading))
-            story.append(KeepTogether(group))
+            if document == "key":
+                key_group.extend(group)
+            else:
+                story.append(KeepTogether(group))
         if document == "key":
-            story.append(Spacer(1, 8))
+            story.append(KeepTogether([*key_group, Spacer(1, 8)]))
 
     def page_footer(canvas, doc):
         canvas.saveState()

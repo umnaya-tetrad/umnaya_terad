@@ -61,6 +61,25 @@ def test_key_includes_every_variant_and_short_answers(assessment):
     assert "Вариант 15\n" in text
     assert "Решите" not in text
     assert all(not page.rstrip().splitlines()[-1].startswith("Вариант ") for page in pages)
+    assert all(
+        group.count("Краткий ответ") == 2
+        for page in pages for group in page.split("Вариант ")[1:]
+    )
+
+
+def test_punctuation_stays_with_formula_before_following_instruction(assessment):
+    assessment.variants[0].tasks[0].condition = r"Решите уравнение $x=3$. Укажите корни на $[0;4]$."
+    text = _read(assessment, "student").pages[0].extract_text()
+    assert "\nУкажите корни на\n" in text
+    assert "\n. Укажите" not in text
+
+
+def test_standalone_numbers_in_word_problem_stay_in_the_sentence(assessment):
+    assessment.variants[0].tasks[0].condition = "Температура была $-15$ °C. Она выросла на $7$ °C."
+
+    text = _read(assessment, "student").pages[0].extract_text()
+
+    assert "Температура была −15 °C. Она выросла на 7 °C." in text
 
 
 def test_incomplete_formula_uses_safe_text_and_preserves_export(assessment):

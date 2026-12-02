@@ -120,7 +120,8 @@ class _Equation:
             if sp.simplify(right).is_zero is True:
                 raise _InvalidDraft("The expression divides by zero.")
             self.conditions.append(("nonzero", right))
-            return sp.Mul(left, sp.Pow(right, -1, evaluate=False), evaluate=False)
+            reciprocal = sp.Pow(right, -1, evaluate=False)
+            return reciprocal if left == sp.S.One else sp.Mul(left, reciprocal, evaluate=False)
         raise _UnsupportedDraft("The expression uses an unsupported operator.")
 
     def power(self, base: sp.Expr, exponent_node: ast.expr, depth: int) -> sp.Expr:
