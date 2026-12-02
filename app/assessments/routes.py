@@ -131,9 +131,10 @@ async def create(body: CreateBody, response: Response, svc: Service, ctx: Create
         plan = _plan(body.request)
         if _plan_fingerprint(plan) != body.plan_fingerprint:
             raise DomainError(409, "plan_changed", "Обновите и подтвердите состав работы.")
-        if plan.topic_id not in {"sample", "free"}:
+        use_sample = plan.topic_id == "sample"
+        if not use_sample and all(position.topic_id != "free" for position in plan.positions):
             return plan, await run_in_threadpool(rules.generate, plan, variant_count=body.variant_count)
-        operation = "Генерация по своей теме" if plan.topic_id == "free" else "Генерация по образцу"
+        operation = "Генерация по образцу" if use_sample else "Генерация по своей теме"
         if not svc.settings.assessment_polza_enabled:
             raise DomainError(503, "assessment_generation_unavailable", f"{operation} пока недоступна.")
         try:
@@ -141,7 +142,7 @@ async def create(body: CreateBody, response: Response, svc: Service, ctx: Create
         except ValueError:
             raise DomainError(503, "assessment_generation_unavailable", f"{operation} пока недоступна.") from None
         await reserve_paid_attempt()
-        generate_variants = generate_free_topic if plan.topic_id == "free" else generate_sample
+        generate_variants = generate_sample if use_sample else generate_free_topic
         return plan, await generate_variants(plan, body.variant_count, config, transport=svc.http_transport)
 
     payload = body.model_dump(mode="json")

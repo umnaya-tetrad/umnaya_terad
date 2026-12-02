@@ -1,7 +1,7 @@
 import re
 from collections import Counter
 
-from .models import Difficulty, Plan, PlanRequest, Position, Topic, TopicId
+from .models import Difficulty, Plan, PlanRequest, Position, Topic, TopicAllocation, TopicId, TopicSelection
 
 
 DIFFICULTIES: tuple[Difficulty, ...] = ("basic", "standard", "advanced")
@@ -59,10 +59,10 @@ def _normalize(text: str) -> str:
     return " ".join(re.findall(r"\w+", text.casefold().replace("ё", "е")))
 
 
-def _resolve_topic(request: PlanRequest) -> Topic | None:
-    selected = next((topic for topic in _TOPICS if topic.id == request.topic_id), None)
-    if request.topic_text is not None:
-        normalized = _normalize(request.topic_text)
+def _resolve_topic(grade: int, topic_id: TopicId | None, topic_text: str | None) -> Topic | None:
+    selected = next((topic for topic in _TOPICS if topic.id == topic_id), None)
+    if topic_text is not None:
+        normalized = _normalize(topic_text)
         match = next(
             (topic for topic in _TOPICS if any(
                 normalized == _normalize(alias) for alias in (topic.title, *topic.aliases)
@@ -71,10 +71,10 @@ def _resolve_topic(request: PlanRequest) -> Topic | None:
         )
         if selected is not None and match is not None and selected != match:
             raise ValueError("Выбранная тема и введенное название относятся к разным темам.")
-        if match is None or (selected is None and request.grade not in match.grades):
+        if match is None or (selected is None and grade not in match.grades):
             return None
         selected = match
-    if selected is None or request.grade not in selected.grades:
+    if selected is None or grade not in selected.grades:
         raise ValueError("Эта тема недоступна для выбранного класса.")
     return selected
 
@@ -90,6 +90,71 @@ def _levels(count: int, difficulty: Difficulty) -> list[Difficulty]:
     easier = max(1, count * 2 // 5) if count > 2 else max(0, count - 1)
     basic = 1 if count >= 6 else 0
     return ["basic"] * basic + ["standard"] * (easier - basic) + ["advanced"] * (count - easier)
+
+
+def _multi_plan(request: PlanRequest, selections: list[TopicSelection]) -> Plan:
+    catalog_topics = [_resolve_topic(request.grade, item.topic_id, item.topic_text) for item in selections]
+    titles = [
+        topic.title if topic else item.topic_text
+        for item, topic in zip(selections, catalog_topics, strict=True)
+    ]
+    keys = [
+        ("catalog", topic.id) if topic else ("free", " ".join(title.casefold().replace("ё", "е").split()))
+        for title, topic in zip(titles, catalog_topics, strict=True)
+    ]
+    if len(set(keys)) != len(keys):
+        raise ValueError("Одна и та же тема добавлена несколько раз. Укажите нужное число заданий в одной строке.")
+
+    counts = [item.task_count or 1 for item in selections]
+    automatic = [index for index, item in enumerate(selections) if item.task_count is None]
+    reserves = max(1, request.duration_minutes // 10)
+    minutes = [_MINUTES[topic.id] if topic else _FREE_MINUTES for topic in catalog_topics]
+
+    def schedule() -> list[tuple[int, Difficulty]]:
+        order = [index for turn in range(max(counts)) for index, count in enumerate(counts) if turn < count]
+        return list(zip(order, _levels(sum(counts), request.difficulty), strict=True))
+
+    def estimate(slots: list[tuple[int, Difficulty]]) -> int:
+        return reserves + sum(minutes[index][level] for index, level in slots)
+
+    while automatic and sum(counts) < 20:
+        for index in sorted(automatic, key=counts.__getitem__):
+            counts[index] += 1
+            if estimate(schedule()) <= request.duration_minutes:
+                break
+            counts[index] -= 1
+        else:
+            break
+
+    topics = [
+        TopicAllocation(id=f"t{index}", title=title, task_count=count)
+        for index, (title, count) in enumerate(zip(titles, counts, strict=True), start=1)
+    ]
+    slots = schedule()
+    positions = []
+    for number, (index, level) in enumerate(slots, start=1):
+        topic = catalog_topics[index]
+        positions.append(Position(
+            id=f"p{number}", topic_id=topic.id if topic else "free", topic_ref=topics[index].id,
+            difficulty=level, minutes=minutes[index][level],
+            skill=_SKILLS[topic.id][level] if topic else topics[index].title,
+        ))
+
+    estimated = estimate(slots)
+    warnings = []
+    if None in catalog_topics:
+        warnings.append("Для своих тем время на задания указано ориентировочно.")
+    if estimated > request.duration_minutes:
+        warnings.append("По оценке задания и время на перепроверку не помещаются в выбранную длительность.")
+    title = " · ".join(titles)
+    if len(title) > 160:
+        title = title[:159].rstrip() + "…"
+    distribution = Counter(level for _, level in slots)
+    return Plan(
+        request=request, topic_id="multi", title=title, topic_breakdown=topics, positions=positions,
+        task_count=len(positions), distribution={level: distribution[level] for level in DIFFICULTIES},
+        estimated_minutes=estimated, reserve_minutes=reserves, warnings=warnings,
+    )
 
 
 def build_plan(request: PlanRequest) -> Plan:
@@ -112,7 +177,9 @@ def build_plan(request: PlanRequest) -> Plan:
             reserve_minutes=reserve,
             warnings=["Время и сложность заданий по образцу указаны ориентировочно."],
         )
-    topic = _resolve_topic(request)
+    if request.topics is not None:
+        return _multi_plan(request, request.topics)
+    topic = _resolve_topic(request.grade, request.topic_id, request.topic_text)
     reserve = max(1, request.duration_minutes // 10)
     available = request.duration_minutes - reserve
     minutes = _MINUTES[topic.id] if topic else _FREE_MINUTES

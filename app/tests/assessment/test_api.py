@@ -280,6 +280,82 @@ async def test_free_topic_uses_hybrid_but_exact_alias_still_uses_rules(api):
             assert "references" not in query
 
 
+async def test_multi_topic_catalog_and_hybrid_assemble_the_same_plan_in_each_variant(api):
+    app, _ = api
+    service = app.state.pilot_services
+    requests = []
+
+    def provider(request):
+        body = json.loads(request.content)
+        data = json.loads(body["messages"][1]["content"])
+        requests.append(data)
+        topics = {position["id"]: position["topic"] for position in data["positions"]}
+        items = []
+        for slot in data["slots"]:
+            value = slot["variant_number"] + 3
+            topic = topics[slot["position_id"]]
+            condition, answer = (
+                (f"Решите $\\log_2 x={value}$.", [f"$x={2**value}$"])
+                if topic == "Логарифмы"
+                else (f"Решите через дискриминант $x^2={value**2}$.", [f"$x=\\pm {value}$"])
+            )
+            items.append({"id": slot["id"], "mode": "ready", "condition": condition, "answer": answer})
+        return httpx.Response(200, json={
+            "choices": [{"message": {"content": json.dumps({"items": items})}, "finish_reason": "stop"}],
+        })
+
+    service.http_transport = httpx.MockTransport(provider)
+    async with _client(app) as teacher:
+        await _login(teacher)
+        request = {
+            "grade": 9, "duration_minutes": 40, "difficulty": "standard",
+            "topics": [
+                {"topic_id": "linear_equations", "task_count": 2},
+                {"topic_text": "уравнения второй степени", "task_count": 1},
+            ],
+        }
+        plan, body = await _approve(teacher, request)
+        assert plan["topic_id"] == "multi"
+        local = await teacher.post(BASE, headers=_headers(), json={**body, "variant_count": 2})
+        assert local.status_code == 201, local.text
+        assert all(task["math"] for variant in local.json()["variants"] for task in variant["tasks"])
+        assert requests == []
+
+        mixed = {**request, "topics": [
+            request["topics"][0],
+            {"topic_text": "Логарифмы", "task_count": 1},
+            {"topic_text": "Квадратные уравнения без Виета", "task_count": 1},
+        ]}
+        plan, body = await _approve(teacher, mixed)
+        assert [row["task_count"] for row in plan["topic_breakdown"]] == [2, 1, 1]
+        assert requests == []
+        service.settings = service.settings.model_copy(update={
+            "assessment_polza_enabled": True, "polza_api_key": "fixture-key",
+        })
+        created = await teacher.post(BASE, headers=_headers(), json={**body, "variant_count": 2})
+        assert created.status_code == 201, created.text
+        data = created.json()
+        assert len(data["variants"]) == 2
+        assert len(requests) == 1
+        assert [position["topic"] for position in requests[0]["positions"]] == [
+            "Логарифмы", "Квадратные уравнения без Виета",
+        ]
+        assert {slot["position_id"] for slot in requests[0]["slots"]} == {"p2", "p3"}
+        for variant in data["variants"]:
+            assert [task["position_id"] for task in variant["tasks"]] == ["p1", "p2", "p3", "p4"]
+            assert variant["tasks"][0]["math"] and variant["tasks"][3]["math"]
+            assert r"\log_2" in variant["tasks"][1]["condition"]
+            assert "дискриминант" in variant["tasks"][2]["condition"]
+        resource = f"{BASE}/{data['id']}"
+        reordered = await teacher.put(f"{resource}/order", headers=_headers(1), json={
+            "position_ids": ["p4", "p3", "p1", "p2"],
+        })
+        assert reordered.status_code == 200 and reordered.json()["plan"]["topic_breakdown"] == plan["topic_breakdown"]
+        for kind in ("student", "key"):
+            document = await teacher.get(f"{resource}/pdf/{kind}")
+            assert document.status_code == 200 and document.content.startswith(b"%PDF-")
+
+
 async def test_unknown_sample_dispatch_does_not_repeat_with_same_key(api):
     app, pool = api
     service = app.state.pilot_services

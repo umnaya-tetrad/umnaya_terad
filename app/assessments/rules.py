@@ -292,23 +292,27 @@ def _task(
 
 
 def generate(plan: Plan, variant_count: int = 15, seed: int | None = None) -> list[Variant]:
+    return generate_positions(plan.positions, variant_count, seed)
+
+
+def generate_positions(positions: list[Position], variant_count: int, seed: int | None = None) -> list[Variant]:
     if type(variant_count) is not int or not 1 <= variant_count <= 15:
         raise ValueError("Укажите от 1 до 15 вариантов.")
-    if not plan.positions:
+    if not positions:
         raise ValueError("В плане должно быть хотя бы одно задание.")
 
     rng = Random(seed)
     used: set[str] = set()
-    quadratic = plan.topic_id == "quadratic_equations"
     roots_by_position: dict[str, set[tuple[str, ...]]] = {
-        position.id: set() for position in plan.positions
+        position.id: set() for position in positions
     }
     variants = []
     for number in range(1, variant_count + 1):
         variant_id = _new_id(rng)
         roots_in_variant: set[tuple[str, ...]] = set()
         tasks = []
-        for index, position in enumerate(plan.positions):
+        for index, position in enumerate(positions):
+            quadratic = position.topic_id == "quadratic_equations"
             position_roots = roots_by_position[position.id]
             task = _task(
                 position, rng, (number + index) % _FAMILY_COUNT, used,
@@ -331,13 +335,17 @@ def replace(plan: Plan, variants: list[Variant], variant_id: str, task_id: str) 
     position = next((item for item in plan.positions if item.id == task.position_id), None)
     if position is None:
         raise ValueError("Позиция задания не найдена в плане.")
+    if position.topic_id not in _BUILDERS:
+        raise ValueError("Для этого задания доступна замена через ИИ или ручная правка.")
     used = {item.condition for version in variants for item in version.tasks}
     rng = Random()
     forbidden_roots = None
     if position.topic_id == "quadratic_equations":
+        quadratic_positions = {item.id for item in plan.positions if item.topic_id == "quadratic_equations"}
         forbidden_roots = {
             _roots(item.math) for version in variants for item in version.tasks
-            if item.math is not None and (version.id == variant_id or item.position_id == position.id)
+            if item.math is not None and item.position_id in quadratic_positions
+            and (version.id == variant_id or item.position_id == position.id)
         }
     return _task(
         position, rng, rng.randrange(_FAMILY_COUNT), used,

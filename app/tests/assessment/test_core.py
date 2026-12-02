@@ -78,6 +78,54 @@ def test_custom_topic_keeps_the_full_request(grade, topic):
     assert plan.estimated_minutes <= 40
 
 
+def test_multi_topic_plan_keeps_manual_counts_and_fills_remaining_time():
+    request = _request(topic_id=None, duration_minutes=42, topics=[
+        {"topic_id": "linear_equations", "task_count": 2},
+        {"topic_text": "Логарифмы"},
+        {"topic_text": "Квадратные уравнения без Виета"},
+    ])
+    plan = build_plan(request)
+    assert plan.topic_id == "multi"
+    assert build_plan(request) == plan
+    counts = [topic.task_count for topic in plan.topic_breakdown]
+    assert counts == [2, 2, 1]
+    assert plan.task_count == sum(counts)
+    assert plan.estimated_minutes <= 42
+    assert [position.topic_ref for position in plan.positions] == ["t1", "t2", "t3", "t1", "t2"]
+    assert [position.difficulty for position in plan.positions] == ["standard"] * 2 + ["advanced"] * 3
+
+
+def test_multi_topic_plan_respects_manual_counts_even_when_they_exceed_the_time():
+    plan = build_plan(_request(topic_id=None, duration_minutes=1, topics=[
+        {"topic_id": "linear_equations", "task_count": 1},
+        {"topic_id": "linear_systems", "task_count": 2},
+    ]))
+    assert [topic.task_count for topic in plan.topic_breakdown] == [1, 2]
+    assert plan.estimated_minutes > 1
+    assert plan.warnings
+
+
+def test_multi_topic_plan_can_choose_the_count_for_every_topic():
+    plan = build_plan(_request(topic_id=None, duration_minutes=45, difficulty="standard", topics=[
+        {"topic_id": "linear_equations"}, {"topic_id": "quadratic_equations"},
+    ]))
+    first, second = [topic.task_count for topic in plan.topic_breakdown]
+    assert first >= second >= 1 and first - second <= 1
+    assert plan.estimated_minutes <= 45
+    assert plan.task_count == first + second
+
+
+def test_multi_topic_plan_rejects_duplicate_alias_and_enforces_total_limit():
+    with pytest.raises(ValueError, match="несколько раз"):
+        build_plan(_request(topic_id=None, topics=[
+            {"topic_id": "quadratic_equations"}, {"topic_text": "уравнения второй степени"},
+        ]))
+    with pytest.raises(ValidationError, match="20 заданий"):
+        _request(topic_id=None, topics=[
+            {"topic_id": "linear_equations", "task_count": 20}, {"topic_id": "linear_systems"},
+        ])
+
+
 @pytest.mark.parametrize("changes", [
     {"topic_id": None},
     {"task_count": True},

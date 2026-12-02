@@ -17,6 +17,20 @@ class SampleTask(BaseModel):
     guidance: str | None = Field(default=None, min_length=1, max_length=400)
 
 
+class TopicSelection(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    topic_id: TopicId | None = None
+    topic_text: str | None = Field(default=None, min_length=1, max_length=160)
+    task_count: TaskCount | None = None
+
+    @model_validator(mode="after")
+    def require_one_topic_source(self):
+        if (self.topic_id is None) == (self.topic_text is None):
+            raise ValueError("Выберите тему из каталога или введите свою.")
+        return self
+
+
 class PlanRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
@@ -27,9 +41,17 @@ class PlanRequest(BaseModel):
     difficulty: Difficulty
     task_count: TaskCount | None = None
     sample: list[SampleTask] | None = Field(default=None, min_length=1, max_length=20)
+    topics: list[TopicSelection] | None = Field(default=None, min_length=2, max_length=20,
+                                               exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def require_topic(self):
+        if self.topics is not None:
+            if any(value is not None for value in (self.topic_id, self.topic_text, self.sample, self.task_count)):
+                raise ValueError("Для нескольких тем задайте число заданий отдельно для каждой темы.")
+            if sum(topic.task_count or 1 for topic in self.topics) > 20:
+                raise ValueError("В одном варианте может быть не больше 20 заданий по всем темам.")
+            return self
         if self.sample is not None:
             if self.topic_id is not None:
                 raise ValueError("В режиме по образцу укажите цель в названии работы, если это нужно.")
@@ -54,11 +76,18 @@ class Position(BaseModel):
     difficulty: Difficulty
     minutes: int
     skill: str
+    topic_ref: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class TopicAllocation(BaseModel):
+    id: str
+    title: str
+    task_count: TaskCount
 
 
 class Plan(BaseModel):
     request: PlanRequest
-    topic_id: PlanTopicId
+    topic_id: PlanTopicId | Literal["multi"]
     title: str
     positions: list[Position]
     task_count: TaskCount
@@ -66,6 +95,7 @@ class Plan(BaseModel):
     estimated_minutes: int
     reserve_minutes: int
     warnings: list[str]
+    topic_breakdown: list[TopicAllocation] | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class MathProblem(BaseModel):
