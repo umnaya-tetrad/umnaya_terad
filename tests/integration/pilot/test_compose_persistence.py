@@ -7,6 +7,7 @@ import pytest
 
 from conftest import (
     PHOTO_FIXTURE,
+    ROOT,
     Client,
     backend_health,
     compose,
@@ -85,9 +86,9 @@ def test_rel_c03_migration_chain_is_idempotent_and_serialized():
         "exec", "-T", "postgres", "psql", "-U", "pilot", "-d", "pilot", "-tAc",
         "select name from pilot_migrations order by name",
     ).stdout.split()
-    assert int(applied) == 15
-    assert names[0] == "001_daily_quota.sql" and names[-1] == "015_pilot_pause_upgrade.sql"
-    assert len(set(names)) == 15, "A migration name was applied twice"
+    expected_names = sorted(path.name for path in (ROOT / "app/migrations").glob("*.sql"))
+    assert names == expected_names
+    assert int(applied) == len(expected_names)
 
     compose("run", "--rm", "migrate")
     again = compose(

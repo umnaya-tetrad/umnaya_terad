@@ -1,0 +1,209 @@
+from __future__ import annotations
+
+from typing import Annotated
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, Query, Response
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+
+from pilot.domain.access import Actor, get_services, require_actor
+from pilot.domain.errors import DomainError, not_found
+from pilot.domain.revision import MutationContext
+from pilot.domain.services import Services
+from pilot.services.application import existing_mutation, new_check_mutation, require_origin
+
+from . import repository, rules
+from .models import Plan, PlanRequest, Task, Variant
+from .planner import build_plan, catalog
+from .repository import Assessment, AssessmentSummary, require_teacher
+
+
+router = APIRouter(prefix="/assessments")
+CurrentActor = Annotated[Actor, Depends(require_actor)]
+Service = Annotated[Services, Depends(get_services)]
+CreateContext = Annotated[MutationContext, Depends(new_check_mutation)]
+UpdateContext = Annotated[MutationContext, Depends(existing_mutation)]
+PositionId = Annotated[str, StringConstraints(min_length=1, max_length=100)]
+
+
+class PlanPreview(BaseModel):
+    plan: Plan
+    plan_fingerprint: str
+
+
+class CreateBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    request: PlanRequest
+    plan_fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
+    variant_count: int = Field(default=15, strict=True, ge=1, le=15)
+
+
+class EditBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    condition: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+    answer: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
+
+
+class OrderBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    position_ids: list[PositionId] = Field(min_length=1, max_length=20)
+
+
+def _plan(request: PlanRequest) -> Plan:
+    try:
+        return build_plan(request)
+    except ValueError as error:
+        raise DomainError(422, "invalid_input", str(error)) from None
+
+
+def _plan_fingerprint(plan: Plan) -> str:
+    return repository.fingerprint(plan.model_dump(mode="json"))
+
+
+def _private(response: Response) -> None:
+    response.headers["Cache-Control"] = "private, no-store"
+
+
+def _versioned(response: Response, assessment: Assessment) -> Assessment:
+    _private(response)
+    response.headers["ETag"] = f'"{assessment.revision}"'
+    return assessment
+
+
+def _locate(assessment: Assessment, variant_id: UUID, task_id: UUID) -> Task:
+    for variant in assessment.variants:
+        if variant.id == str(variant_id):
+            for task in variant.tasks:
+                if task.id == str(task_id):
+                    return task
+            break
+    not_found()
+
+
+def _with_task(assessment: Assessment, variant_id: UUID, task: Task) -> tuple[Plan, list[Variant]]:
+    variants = [
+        variant.model_copy(update={
+            "tasks": [task if item.id == task.id else item for item in variant.tasks],
+        }) if variant.id == str(variant_id) else variant
+        for variant in assessment.variants
+    ]
+    return assessment.plan, variants
+
+
+@router.get("/catalog", operation_id="listAssessmentTopics")
+async def list_topics(response: Response, actor: CurrentActor):
+    require_teacher(actor)
+    _private(response)
+    return catalog()
+
+
+@router.post("/plan", operation_id="planAssessment", dependencies=[Depends(require_origin)])
+async def plan(request: PlanRequest, response: Response, actor: CurrentActor) -> PlanPreview:
+    require_teacher(actor)
+    _private(response)
+    value = _plan(request)
+    return PlanPreview(plan=value, plan_fingerprint=_plan_fingerprint(value))
+
+
+@router.post("", operation_id="createAssessment", status_code=201)
+async def create(body: CreateBody, response: Response, svc: Service, ctx: CreateContext) -> Assessment:
+    def generate() -> tuple[Plan, list[Variant]]:
+        plan = _plan(body.request)
+        if _plan_fingerprint(plan) != body.plan_fingerprint:
+            raise DomainError(409, "plan_changed", "Обновите и подтвердите состав работы.")
+        return plan, rules.generate(plan, variant_count=body.variant_count)
+
+    assessment = await repository.create_assessment(
+        svc.pool, ctx, body.model_dump(mode="json"), generate,
+    )
+    return _versioned(response, assessment)
+
+
+@router.get("", operation_id="listAssessments")
+async def list_assessments(
+    response: Response, svc: Service, actor: CurrentActor,
+    limit: Annotated[int, Query(ge=1, le=100)] = 30,
+    offset: Annotated[int, Query(ge=0, le=2**31 - 1)] = 0,
+) -> list[AssessmentSummary]:
+    assessments = await repository.list_assessments(svc.pool, actor, limit=limit, offset=offset)
+    _private(response)
+    return assessments
+
+
+@router.get("/{assessment_id}", operation_id="getAssessment")
+async def get(
+    assessment_id: UUID, response: Response, svc: Service, actor: CurrentActor,
+) -> Assessment:
+    return _versioned(response, await repository.get_assessment(svc.pool, actor, assessment_id))
+
+
+@router.patch(
+    "/{assessment_id}/variants/{variant_id}/tasks/{task_id}", operation_id="editAssessmentTask",
+)
+async def edit(
+    assessment_id: UUID, variant_id: UUID, task_id: UUID, body: EditBody,
+    response: Response, svc: Service, ctx: UpdateContext,
+) -> Assessment:
+    def change(assessment: Assessment) -> tuple[Plan, list[Variant]]:
+        task = _locate(assessment, variant_id, task_id)
+        edited = Task.model_validate({
+            **task.model_dump(), "condition": body.condition, "answer": body.answer,
+            "template": None, "math": None,
+        })
+        return _with_task(assessment, variant_id, edited)
+
+    payload = {"variant_id": str(variant_id), "task_id": str(task_id), **body.model_dump()}
+    return _versioned(response, await repository.update_assessment(
+        svc.pool, ctx, assessment_id, "edit", payload, change,
+    ))
+
+
+@router.post(
+    "/{assessment_id}/variants/{variant_id}/tasks/{task_id}/replace",
+    operation_id="replaceAssessmentTask",
+)
+async def replace(
+    assessment_id: UUID, variant_id: UUID, task_id: UUID,
+    response: Response, svc: Service, ctx: UpdateContext,
+) -> Assessment:
+    def change(assessment: Assessment) -> tuple[Plan, list[Variant]]:
+        _locate(assessment, variant_id, task_id)
+        try:
+            replacement = rules.replace(
+                assessment.plan, assessment.variants, str(variant_id), str(task_id),
+            )
+        except ValueError as error:
+            raise DomainError(409, "replacement_unavailable", str(error)) from None
+        return _with_task(assessment, variant_id, replacement)
+
+    payload = {"variant_id": str(variant_id), "task_id": str(task_id)}
+    return _versioned(response, await repository.update_assessment(
+        svc.pool, ctx, assessment_id, "replace", payload, change,
+    ))
+
+
+@router.put("/{assessment_id}/order", operation_id="reorderAssessmentTasks")
+async def reorder(
+    assessment_id: UUID, body: OrderBody, response: Response, svc: Service, ctx: UpdateContext,
+) -> Assessment:
+    def change(assessment: Assessment) -> tuple[Plan, list[Variant]]:
+        position_by_id = {position.id: position for position in assessment.plan.positions}
+        if len(body.position_ids) != len(position_by_id) or set(body.position_ids) != set(position_by_id):
+            raise DomainError(422, "invalid_input", "Передайте все позиции работы по одному разу.")
+        plan = assessment.plan.model_copy(update={
+            "positions": [position_by_id[position_id] for position_id in body.position_ids],
+        })
+        variants = []
+        for variant in assessment.variants:
+            task_by_position = {task.position_id: task for task in variant.tasks}
+            variants.append(variant.model_copy(update={
+                "tasks": [task_by_position[position_id] for position_id in body.position_ids],
+            }))
+        return plan, variants
+
+    return _versioned(response, await repository.update_assessment(
+        svc.pool, ctx, assessment_id, "reorder", body.model_dump(), change,
+    ))

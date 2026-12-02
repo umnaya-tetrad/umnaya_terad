@@ -28,6 +28,7 @@ pytestmark = pytest.mark.release
 RESTORE_PROJECT = os.environ.get("PILOT_RESTORE_PROJECT", "smartnote-restore-" + ACCEPTANCE_PROJECT)
 assert RESTORE_PROJECT.startswith("smartnote-restore-")
 assert RESTORE_PROJECT != ACCEPTANCE_PROJECT
+MIGRATION_COUNT = str(sum(1 for _ in (ROOT / "app/migrations").glob("*.sql")))
 
 
 def psql(project: str, sql: str) -> str:
@@ -145,7 +146,7 @@ def test_rel_c28_backup_and_restore_into_separate_project(tmp_path: Path):
     report = json.loads(restored.stdout.strip())
     assert report["checks"] >= int(psql(ACCEPTANCE_PROJECT, "select count(*) from pilot_checks"))
 
-    assert psql(RESTORE_PROJECT, "select count(*) from pilot_migrations") == "15"
+    assert psql(RESTORE_PROJECT, "select count(*) from pilot_migrations") == MIGRATION_COUNT
     assert psql(RESTORE_PROJECT, "select count(*) from users") == "3"
     assert int(psql(RESTORE_PROJECT, "select count(*) from pilot_photo_assets")) >= 1
     assert psql(
@@ -321,7 +322,7 @@ asyncio.run(main())
 def test_rel_c03_migrations_are_serialized_and_idempotent():
     """REL-C03: two concurrent runners apply nothing twice."""
     before = psql(ACCEPTANCE_PROJECT, "select count(*) from pilot_migrations")
-    assert before == "15"
+    assert before == MIGRATION_COUNT
     psql(ACCEPTANCE_PROJECT, "select 1")
 
     parallel = [
@@ -364,4 +365,4 @@ def test_rel_c03_applied_migration_checksum_is_enforced():
             ACCEPTANCE_PROJECT,
             f"update pilot_migrations set sha256='{original}' where name='{name}'",
         )
-    assert psql(ACCEPTANCE_PROJECT, "select count(*) from pilot_migrations") == "15"
+    assert psql(ACCEPTANCE_PROJECT, "select count(*) from pilot_migrations") == MIGRATION_COUNT
