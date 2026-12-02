@@ -121,6 +121,7 @@ def test_full_variants_have_unique_conditions_and_correct_complete_keys(grade, t
         assert [task.position_id for task in variant.tasks] == [position.id for position in plan.positions]
     for index in range(plan.task_count):
         assert len({variant.tasks[index].template for variant in variants}) > 1
+    position_levels = {position.id: position.difficulty for position in plan.positions}
     for task in all_tasks:
         problem = task.math
         assert problem is not None
@@ -128,6 +129,9 @@ def test_full_variants_have_unique_conditions_and_correct_complete_keys(grade, t
         if problem.variables == ["x", "y"]:
             first, second = problem.equations
             assert first[0] * second[1] - second[0] * first[1] != 0
+            if position_levels[task.position_id] == "advanced":
+                assert abs(first[0]) != abs(second[0])
+                assert abs(first[1]) != abs(second[1])
             assert len(problem.solution) == 1
             assert task.answer == "$(x,y)=(" + ";".join(problem.solution[0]) + ")$"
             rows = equation.removeprefix(r"\begin{cases}").removesuffix(r"\end{cases}").split(r"\\")

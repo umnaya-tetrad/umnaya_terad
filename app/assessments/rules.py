@@ -104,7 +104,6 @@ def _linear(position: Position, rng: Random, family: int) -> _Exercise:
 def _system(position: Position, rng: Random, family: int) -> _Exercise:
     x, y = rng.choice(_NONZERO), rng.choice(_NONZERO)
     a = rng.randint(2, 5)
-    b = rng.randint(2, 5)
 
     if position.difficulty == "basic":
         if family == 0:
@@ -113,6 +112,7 @@ def _system(position: Position, rng: Random, family: int) -> _Exercise:
             form = f"x+y={x+y}\\\\x-y={x-y}"
             template = "opposite_units"
         elif family == 1:
+            b = rng.randint(2, 5)
             first = (1, -1)
             second = (1, b)
             form = f"x={_terms((1, 'y'), (x-y, ''))}\\\\{_terms((1, 'x'), (b, 'y'))}={x+b*y}"
@@ -123,6 +123,7 @@ def _system(position: Position, rng: Random, family: int) -> _Exercise:
             form = f"y={_terms((a, 'x'), (y-a*x, ''))}\\\\x-y={x-y}"
             template = "isolated_y"
     elif position.difficulty == "standard":
+        b = rng.randint(2, 5)
         if family == 0:
             first = (a, b)
             second = (a + rng.randint(2, 4), b)
@@ -137,6 +138,8 @@ def _system(position: Position, rng: Random, family: int) -> _Exercise:
             template = "unit_x"
         form = _system_equations(first, second, x, y)
     else:
+        # Advanced systems require scaling before elimination.
+        b = rng.choice([value for value in range(2, 6) if a not in (value, value + 2)])
         first = (a, a + 1)
         second = (b + 2, -(b + 1))
         if family == 0:
