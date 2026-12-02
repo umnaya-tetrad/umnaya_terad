@@ -91,8 +91,11 @@ def _task_flowables(number: int, text: str, style: ParagraphStyle) -> list:
             items.append(_paragraph(lead, style))
         prefix = ""
         latex = next(group for group in match.groups() if group is not None)
-        items.append(_formula_flowable(latex, style))
         end = match.end()
+        if text[end:].strip() == ".":
+            latex += "."
+            end = len(text)
+        items.append(_formula_flowable(latex, style))
     tail = (prefix + text[end:]).strip()
     if tail:
         items.append(_paragraph(tail, style))

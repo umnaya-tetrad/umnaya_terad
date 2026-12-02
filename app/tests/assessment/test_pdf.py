@@ -20,7 +20,7 @@ def assessment():
                 number=number,
                 tasks=[
                     SimpleNamespace(
-                        condition=r"Решите уравнение $\frac{x}{3} + 2 = 4$",
+                        condition=r"Решите уравнение $\frac{x}{3} + 2 = 4$.",
                         answer="Краткий ответ $x=6$",
                     ),
                     SimpleNamespace(
@@ -48,6 +48,7 @@ def test_student_pdf_has_a4_and_no_answers(assessment):
         assert f"Вариант {number}\n" in text
         assert "Решите уравнение" in text and "Решите систему" in text
         assert "Краткий ответ" not in text
+        assert "." not in text.splitlines()
         assert any(operator == b"c" for _, operator in page.get_contents().operations)
 
 
