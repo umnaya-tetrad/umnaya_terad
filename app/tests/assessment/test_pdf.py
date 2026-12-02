@@ -60,3 +60,11 @@ def test_key_includes_every_variant_and_short_answers(assessment):
     assert "Вариант 15\n" in text
     assert "Решите" not in text
     assert all(not page.rstrip().splitlines()[-1].startswith("Вариант ") for page in pages)
+
+
+def test_incomplete_formula_uses_safe_text_and_preserves_export(assessment):
+    assessment.variants[0].tasks[0].condition = r"Условие $\frac{1}$"
+    reader = _read(assessment, "student")
+    assert r"\frac{1}" in reader.pages[0].extract_text()
+    assert "Решите систему" in reader.pages[0].extract_text()
+    assert len(reader.pages) == 15

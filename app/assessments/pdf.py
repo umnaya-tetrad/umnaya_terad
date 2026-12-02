@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import re
 from functools import lru_cache
 from io import BytesIO
@@ -35,6 +36,7 @@ MATH_DELIMITERS = re.compile(
     r"\$\$(.+?)\$\$|\$(.+?)\$|\\\((.+?)\\\)|\\\[(.+?)\\\]",
     re.DOTALL,
 )
+logger = logging.getLogger(__name__)
 
 # SVG 1 uses references understood by our vector PDF converter.
 ziamath.config.svg2 = False
@@ -59,6 +61,26 @@ def _paragraph(text: str, style: ParagraphStyle) -> Paragraph:
     return Paragraph(escape(text).replace("\n", "<br/>"), style)
 
 
+def _formula_flowable(latex: str, style: ParagraphStyle):
+    try:
+        svg = ziamath.Latex(latex, size=style.fontSize + 2).svg()
+        drawing = svg2rlg(BytesIO(svg.encode("utf-8")))
+    except Exception as error:
+        # The LaTeX parser raises distinct exceptions for incomplete commands.
+        logger.info("Assessment PDF used formula text fallback (%s)", type(error).__name__)
+        drawing = None
+    if drawing is None:
+        return _paragraph(latex, style)
+    max_width = A4[0] - 2 * MARGIN - 36
+    scale = min(1.0, max_width / max(drawing.width, 1))
+    if scale < 1:
+        drawing.scale(scale, scale)
+        drawing.width *= scale
+        drawing.height *= scale
+    drawing.hAlign = "LEFT"
+    return drawing
+
+
 def _task_flowables(number: int, text: str, style: ParagraphStyle) -> list:
     items = []
     prefix = f"{number}. "
@@ -69,18 +91,7 @@ def _task_flowables(number: int, text: str, style: ParagraphStyle) -> list:
             items.append(_paragraph(lead, style))
         prefix = ""
         latex = next(group for group in match.groups() if group is not None)
-        svg = ziamath.Latex(latex, size=style.fontSize + 2).svg()
-        drawing = svg2rlg(BytesIO(svg.encode("utf-8")))
-        if drawing is None:
-            raise ValueError("The formula did not render.")
-        max_width = A4[0] - 2 * MARGIN - 36
-        scale = min(1.0, max_width / max(drawing.width, 1))
-        if scale < 1:
-            drawing.scale(scale, scale)
-            drawing.width *= scale
-            drawing.height *= scale
-        drawing.hAlign = "LEFT"
-        items.append(drawing)
+        items.append(_formula_flowable(latex, style))
         end = match.end()
     tail = (prefix + text[end:]).strip()
     if tail:
