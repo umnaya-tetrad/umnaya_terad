@@ -1,9 +1,10 @@
-import { lazy, memo, Suspense, useEffect, useId, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useId, useRef, useState } from 'react'
 import type { PilotApi } from '../pilot/api/client'
 import { ApiError, errorText } from '../pilot/api/errors'
 import { ConfirmDialog } from '../pilot/components/ConfirmDialog'
 import { MathText } from '../pilot/components/MathText'
 import { paperParts } from './paperText'
+import { ReplaceTaskDialog, type Replacement } from './ReplaceTaskDialog'
 import { usePaperDrag } from './usePaperDrag'
 import type { Assessment } from './types'
 import './editor.css'
@@ -24,21 +25,34 @@ function saveFile(blob: Blob, name: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 30_000)
 }
 
-const PaperTask = memo(function PaperTask({ id, number, text, disabled, edit }: {
+function PaperTask({ id, number, text, disabled, edit, draggable, drag }: {
   id: string; number: number; text: string; disabled: boolean; edit: (id: string, startPart?: number) => void
+  draggable: boolean; drag: ReturnType<typeof usePaperDrag>
 }) {
   const description = useId()
+  const pressedPart = useRef<number | undefined>(undefined)
+  function partAt(target: EventTarget | null) {
+    const segment = target instanceof Element ? target.closest<HTMLElement>('[data-paper-part]') : null
+    return segment ? Number(segment.dataset.paperPart) : undefined
+  }
   return <button className="assessment-paper-read" type="button" disabled={disabled}
+      data-reorder={draggable || undefined}
+      onPointerDown={draggable ? event => {
+        pressedPart.current = partAt(event.target)
+        drag.start(event, number - 1)
+      } : undefined}
+      onTouchStart={draggable ? event => drag.startTouch(event, number - 1) : undefined}
+      onContextMenu={draggable ? event => event.preventDefault() : undefined}
       aria-label={`Редактировать задание ${number} с листа`} aria-describedby={description} onClick={event => {
-        const segment = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-paper-part]') : null
-        edit(id, segment ? Number(segment.dataset.paperPart) : undefined)
+        if (event.detail !== 0 && drag.consumeClick()) return
+        edit(id, partAt(event.target) ?? (event.detail !== 0 ? pressedPart.current : undefined))
       }}>
       <span className="assessment-paper-text" id={description}>{paperParts(text).map(part => part.kind === 'text'
         ? <span key={part.id} data-paper-part={part.id}>{part.value}</span>
         : <span key={part.id} data-paper-part={part.id} data-math-part><MathText text={`${part.open}${part.value}${part.close}`} /></span>)}</span>
       <span className="assessment-paper-pencil" aria-hidden="true">✎</span>
   </button>
-})
+}
 
 export function AssessmentEditor({ assessment, api, onChange, back }: {
   assessment: Assessment; api: PilotApi; onChange: (value: Assessment) => void; back: () => void
@@ -47,7 +61,10 @@ export function AssessmentEditor({ assessment, api, onChange, back }: {
   const [taskId, setTaskId] = useState<string>()
   const [documentKind, setDocumentKind] = useState<DocumentKind>('student')
   const [draft, setDraft] = useState<Draft | null>(null)
-  const [pending, setPending] = useState<'save' | 'move' | 'load' | DocumentKind | null>(null)
+  const [pending, setPending] = useState<'save' | 'move' | 'load' | 'replace' | DocumentKind | null>(null)
+  const [replacement, setReplacement] = useState<{ taskId: string; number: number } | null>(null)
+  const [replacementError, setReplacementError] = useState('')
+  const [replacementRetry, setReplacementRetry] = useState(false)
   const [pendingOrder, setPendingOrder] = useState<string[] | null>(null)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -60,7 +77,6 @@ export function AssessmentEditor({ assessment, api, onChange, back }: {
   const tasksByPosition = new Map(tasks.map(task => [task.position_id, task]))
   const shownTasks = pendingOrder ? pendingOrder.flatMap(position => tasksByPosition.get(position) ?? []) : tasks
   const selected = shownTasks.find(item => item.id === taskId) ?? shownTasks[0]
-  const taskIndex = shownTasks.findIndex(item => item.id === selected?.id)
   const field = documentKind === 'key' ? 'answer' : 'condition'
   const dirty = !!draft && !!selected && (draft.condition !== selected.condition || draft.answer !== selected.answer ||
     !draft.complete.condition || !draft.complete.answer)
@@ -68,7 +84,6 @@ export function AssessmentEditor({ assessment, api, onChange, back }: {
   const drag = usePaperDrag((from, to) => void move(from, to))
   const switchingLocked = !!drag.target || (!!pending && pending !== 'move')
   const reorderDisabled = locked || !!draft || shownTasks.length < 2
-  const orderControlsDisabled = reorderDisabled || !!drag.target
   const valid = !!draft && !!draft.condition.trim() && draft.condition.length <= 2000 && !!draft.answer.trim() &&
     draft.answer.length <= 1000 && draft.complete.condition && draft.complete.answer
 
@@ -143,6 +158,38 @@ export function AssessmentEditor({ assessment, api, onChange, back }: {
     finally { setPendingOrder(null); setPending(null) }
   }
 
+  function openReplacement(taskId: string, number: number) {
+    setReplacementError('')
+    setReplacementRetry(false)
+    setReplacement({ taskId, number })
+  }
+
+  async function replace(body: Replacement) {
+    if (!replacement || !variant || locked) return
+    if (replacementRetry) intent.current = null
+    const key = keyFor(['replace', assessment.id, variant.id, replacement.taskId, assessment.revision, body])
+    setPending('replace'); setReplacementError(''); setReplacementRetry(false); setError(''); setNotice('')
+    try {
+      onChange(await api.replaceAssessmentTask(assessment.id, variant.id, replacement.taskId, body, assessment.revision, key))
+      intent.current = null
+      setReplacement(null)
+      setNotice(body.scope === 'all' ? 'Задание и ответы обновлены во всех вариантах' : 'Задание и ответ обновлены')
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.message === 'assessment_generation_unconfirmed') {
+        setReplacementRetry(true)
+        setReplacementError(failure.detail?.message ?? 'Замена не сохранилась. Можно запустить ее заново.')
+      } else if (failure instanceof ApiError && failure.status === 503) {
+        intent.current = null
+        setReplacementError(failure.detail?.message ?? 'Замена временно недоступна.')
+      } else if (failure instanceof ApiError && failure.status === 409) {
+        setReplacement(null)
+        recordError(failure)
+      } else {
+        setReplacementError(errorText(failure))
+      }
+    } finally { setPending(null) }
+  }
+
   async function reload() {
     setPending('load'); setError(''); setNotice('')
     try {
@@ -211,23 +258,9 @@ export function AssessmentEditor({ assessment, api, onChange, back }: {
             disabled={switchingLocked || draft?.complete[field] === false}>Ответы</button>
         </div>
       </div>
-      <details className="sheet assessment-order">
-        <summary>Порядок заданий во всех вариантах</summary>
-        <div className="assessment-order-controls">
-          <label>Задание
-            <select value={selected.id} disabled={orderControlsDisabled} onChange={event => setTaskId(event.target.value)}>
-              {shownTasks.map((task, index) => <option key={task.id} value={task.id}>{index + 1}</option>)}
-            </select>
-          </label>
-          <div className="assessment-order-buttons">
-            <button type="button" disabled={taskIndex === 0 || orderControlsDisabled} onClick={() => void move(taskIndex, taskIndex - 1)} aria-label="Переместить задание выше">↑</button>
-            <button type="button" disabled={taskIndex === shownTasks.length - 1 || orderControlsDisabled} onClick={() => void move(taskIndex, taskIndex + 1)} aria-label="Переместить задание ниже">↓</button>
-          </div>
-        </div>
-      </details>
       <div className="assessment-preview-intro">
         <h2 id="assessment-preview-label">Предпросмотр</h2>
-        {!draft && <p className="help">Нажмите на текст, чтобы править. Потяните за ручку, чтобы поменять порядок.</p>}
+        {!draft && <p className="help">Нажмите на текст, чтобы править.{shownTasks.length > 1 && documentKind === 'student' && ' Чтобы поменять порядок, зажмите и перетащите условие.'}</p>}
         {pendingOrder ? <p className="context" role="status">Сохраняем порядок во всех вариантах…</p>
           : notice && <p className="assessment-editor-status" role="status">{notice}</p>}
       </div>
@@ -239,6 +272,7 @@ export function AssessmentEditor({ assessment, api, onChange, back }: {
         <strong className="assessment-paper-variant">Вариант {variant.number}</strong>
         <ol className="assessment-paper-tasks" ref={drag.list} onPointerMove={drag.move} onPointerUp={drag.finish}
           onPointerCancel={drag.interrupted} onLostPointerCapture={drag.interrupted}
+          onTouchEnd={drag.finishTouch} onTouchCancel={drag.cancel}
           onKeyDown={event => { if (event.key === 'Escape') drag.cancel() }}>
           {shownTasks.map((item, index) => draft?.taskId === item.id
             ? <li className="assessment-paper-active" key={item.id}>
@@ -261,16 +295,11 @@ export function AssessmentEditor({ assessment, api, onChange, back }: {
               data-drop={drag.target?.to === index && drag.target.from !== index
                 ? (drag.target.from > index ? 'before' : 'after') : undefined}>
               <div className="assessment-paper-row">
-                <PaperTask id={item.id} number={index + 1} edit={editFromPaper} disabled={locked || !!draft || !!drag.target} text={item[field]} />
-                {shownTasks.length > 1 && <button className="assessment-paper-grip" type="button" disabled={reorderDisabled}
-                  aria-label={`Перетащить задание ${index + 1}`} aria-keyshortcuts="ArrowUp ArrowDown"
-                  onContextMenu={event => event.preventDefault()}
-                  onPointerDown={event => drag.start(event, index)} onKeyDown={event => {
-                    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
-                    event.preventDefault()
-                    if (!drag.target) void move(index, index + (event.key === 'ArrowUp' ? -1 : 1))
-                  }}>
-                  <span className="assessment-grip-dots" aria-hidden="true" />
+                <PaperTask id={item.id} number={index + 1} edit={editFromPaper} disabled={locked || !!draft}
+                  text={item[field]} draggable={!reorderDisabled && documentKind === 'student'} drag={drag} />
+                {documentKind === 'student' && <button className="assessment-replace-button" type="button"
+                  disabled={locked || !!draft || !!drag.target} onClick={() => openReplacement(item.id, index + 1)}>
+                  Заменить задание
                 </button>}
               </div>
             </li>)}
@@ -278,6 +307,9 @@ export function AssessmentEditor({ assessment, api, onChange, back }: {
       </article>
     </section>
 
+    {replacement && <ReplaceTaskDialog number={replacement.number} variantCount={assessment.variants.length}
+      busy={pending === 'replace'} error={replacementError} retry={replacementRetry}
+      close={() => setReplacement(null)} submit={value => void replace(value)} />}
     {leave && <ConfirmDialog close={() => setLeave(false)} value={{
       title: 'Выйти из редактора?', body: <p>Текущая правка не сохранена.</p>, label: 'Выйти без сохранения', confirm: back,
     }} />}

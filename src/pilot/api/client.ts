@@ -122,6 +122,11 @@ export class PilotApi {
     return this.assessmentMutation(taskPath, 'PATCH', body, key, revision)
   }
 
+  replaceAssessmentTask(id: string, variantId: string, taskId: string, body: { instruction: string; scope: 'variant' | 'all' }, revision: number, key: string) {
+    const taskPath = `${path('assessments', id)}/variants/${encodeURIComponent(variantId)}/tasks/${encodeURIComponent(taskId)}`
+    return this.assessmentMutation(`${taskPath}/replace`, 'POST', body, key, revision)
+  }
+
   reorderAssessment(id: string, positionIds: string[], revision: number, key: string) {
     return this.assessmentMutation(`${path('assessments', id)}/order`, 'PUT', { position_ids: positionIds }, key, revision)
   }
