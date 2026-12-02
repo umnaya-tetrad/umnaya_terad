@@ -1,0 +1,76 @@
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+
+Difficulty = Literal["basic", "standard", "advanced"]
+TopicId = Literal["linear_equations", "linear_systems", "quadratic_equations"]
+TaskCount = Annotated[int, Field(strict=True, ge=1, le=20)]
+VariantCount = Annotated[int, Field(strict=True, ge=1, le=15)]
+
+
+class PlanRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    grade: Annotated[int, Field(strict=True, ge=7, le=9)]
+    topic_id: TopicId | None = None
+    topic_text: str | None = Field(default=None, min_length=1, max_length=160)
+    duration_minutes: Annotated[int, Field(strict=True, ge=1, le=180)]
+    difficulty: Difficulty
+    task_count: TaskCount | None = None
+
+    @model_validator(mode="after")
+    def require_topic(self):
+        if self.topic_id is None and self.topic_text is None:
+            raise ValueError("Укажите тему работы.")
+        return self
+
+
+class Topic(BaseModel):
+    id: TopicId
+    title: str
+    grades: list[int]
+    aliases: list[str]
+
+
+class Position(BaseModel):
+    id: str
+    topic_id: TopicId
+    difficulty: Difficulty
+    minutes: int
+    skill: str
+
+
+class Plan(BaseModel):
+    request: PlanRequest
+    topic_id: TopicId
+    title: str
+    positions: list[Position]
+    task_count: TaskCount
+    distribution: dict[Difficulty, int]
+    estimated_minutes: int
+    reserve_minutes: int
+    warnings: list[str]
+
+
+class MathProblem(BaseModel):
+    # Each row equals zero. The order is [x², x, constant] or [x, y, constant].
+    variables: list[str]
+    equations: list[list[int]]
+    solution: list[list[str]]
+    domain: Literal["real"] = "real"
+
+
+class Task(BaseModel):
+    id: str
+    position_id: str
+    condition: str
+    answer: str
+    template: str | None = None
+    math: MathProblem | None = None
+
+
+class Variant(BaseModel):
+    id: str
+    number: int
+    tasks: list[Task]
