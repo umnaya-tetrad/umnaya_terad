@@ -20,9 +20,11 @@ from .models import Plan, PlanRequest, Task, Variant
 from .planner import build_plan, catalog
 from .repository import Assessment, AssessmentSummary, require_teacher
 from .sample_generation import generate_sample
+from .sample_upload import router as sample_upload_router
 
 
 router = APIRouter(prefix="/assessments")
+router.include_router(sample_upload_router)
 CurrentActor = Annotated[Actor, Depends(require_actor)]
 Service = Annotated[Services, Depends(get_services)]
 CreateContext = Annotated[MutationContext, Depends(new_check_mutation)]
