@@ -34,6 +34,31 @@
 
 Локальный учительский сценарий прошёл в Docker Compose на PostgreSQL 16 и отдельном fixture-worker. Начните с [какие env-файлы реально используются](docs/pilot/ENVIRONMENT.md), затем [команды запуска](docs/pilot/RELEASE_RUNBOOK.md) и [происхождение сборки](docs/pilot/BOOTSTRAP.md). [Приемка application](project-context/pilot/planning/application/HANDOFF.md); отдельная проверка processing включает 99 тестов и 32 случая: [отчет](project-context/pilot/planning/processing/RUNTIME_REPORT.md).
 
+## Проверки приложения
+
+[Pilot application](.github/workflows/application.yml) запускается для PR в `main` и `dev` и при push в эти ветки, включая итоговый коммит слияния. Фронтенд и бэкенд проверяются параллельно. [Проверка документации](.github/workflows/docs.yml) выполняется отдельно.
+
+Для повтора используйте Node.js 22.23.3, npm 10.9.9 и чистое виртуальное окружение Python 3.12. На Linux для PDF нужен пакет `fonts-dejavu-core`. Из корня репозитория выполните
+
+```sh
+npm ci
+npm run lint
+npm test
+npm run build
+
+python -m pip install -c infra/pilot-python-constraints.txt -r app/requirements-test.txt
+python -m pip check
+python -m ruff check app tests scripts
+python -m pytest tests/unit/pilot -q
+cd app
+python -m pytest --confcutdir tests/pilot/application tests/pilot/application tests/pilot/staff tests/pilot/source/test_auth.py tests/pilot/source/test_security_pilot.py -q
+python -m pytest tests/assessment --ignore=tests/assessment/test_api.py -q
+```
+
+Oxlint проверяет TypeScript и React. Ошибки и превышение текущего лимита в 14 предупреждений React останавливают сборку. При устранении предупреждений снижайте лимит в `package.json`. Ruff проверяет синтаксис и правила Pyflakes. Сборка выполняет `tsc -b` и `vite build`.
+
+Тесты работают без секретов, внешних моделей и БД. `--confcutdir` отделяет тесты API от родительских фикстур обработки. Интеграционный `tests/assessment/test_api.py` требует отдельной PostgreSQL. Браузерные проверки и развертывание в этот workflow не входят.
+
 ## Проверка комплекта
 
 Из корня: python scripts/check_context.py. Проверка также запускается в GitHub на push/PR. Она находит структурные ошибки; актуальность смысла кода и документации дополнительно проверяет агент по smartnote-preflight.
