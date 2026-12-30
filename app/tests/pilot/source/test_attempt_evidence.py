@@ -3,7 +3,7 @@ import json
 import os
 import sys
 from decimal import Decimal
-from uuid import UUID, uuid4
+from uuid import uuid4
 import pytest
 from pilot.processing.queue import claim, recover_expired
 from pilot.processing.providers import run_job

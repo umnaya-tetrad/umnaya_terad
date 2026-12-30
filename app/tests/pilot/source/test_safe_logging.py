@@ -1,6 +1,5 @@
 import base64, json
 from decimal import Decimal
-from uuid import UUID, uuid4
 import pytest
 from pilot.processing.transport import TransportResult
 from ..harness import png

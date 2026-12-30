@@ -48,7 +48,7 @@ async def set_spend_limit(
             "SELECT pg_advisory_xact_lock(hashtext($1))",
             "pilot-budget:" + str(request_id),
         )
-        row = await con.fetchrow(
+        await con.fetchrow(
             "SELECT * FROM pilot_processing_budget WHERE mode=$1 FOR UPDATE", svc.mode
         )
         old = await con.fetchrow(

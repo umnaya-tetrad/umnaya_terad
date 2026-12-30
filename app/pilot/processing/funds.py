@@ -5,7 +5,6 @@ from decimal import Decimal, InvalidOperation
 from uuid import UUID, uuid4
 import hashlib, json, re
 from ..domain.errors import DomainError, invalid
-from ..domain import repository as r
 from ..events.audit import audit
 
 

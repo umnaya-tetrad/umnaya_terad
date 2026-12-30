@@ -4,14 +4,12 @@ import copy
 from decimal import Decimal
 import hashlib
 import json
-from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
 import httpx
 from PIL import Image
 import pytest
-from jsonschema.exceptions import ValidationError
 
 from pilot.analytics.builder import build_request, load_prompt
 from pilot.analytics.validation import validate_pair, HERE

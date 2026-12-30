@@ -1,9 +1,8 @@
 """All writes share one parent lock and transaction with intent and outbox."""
 
 import hashlib, json
-from uuid import UUID, uuid4
+from uuid import uuid4
 from . import repository as r
-from .access import check_access
 from .errors import DomainError, invalid, not_found
 from .schema import validate
 from .completion import completion, build_snapshot

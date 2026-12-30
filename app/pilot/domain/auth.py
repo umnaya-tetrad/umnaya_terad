@@ -1,7 +1,7 @@
 """Opaque hashed sessions. Provisioning functions are trusted local ports only."""
 
 from dataclasses import dataclass, field
-from uuid import UUID, uuid4
+from uuid import uuid4
 from datetime import datetime, timedelta, timezone
 import asyncio, hmac, re, secrets
 from auth import (

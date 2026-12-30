@@ -4,7 +4,7 @@ import json
 from uuid import UUID
 from ..domain.schema import validate
 from ..domain import repository as r
-from ..domain.errors import DomainError, invalid, not_found
+from ..domain.errors import invalid, not_found
 
 
 async def ingest_events(svc, actor, payload, *, request_id):

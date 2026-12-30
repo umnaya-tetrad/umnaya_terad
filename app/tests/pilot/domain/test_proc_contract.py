@@ -12,7 +12,7 @@ import pytest
 from PIL import Image
 
 from ..harness import ROOT, SHARED, png
-from ..scenarios import Gateway, ready, report, tasks, wallet, finalize
+from ..scenarios import Gateway, ready, report, tasks
 
 pytestmark = pytest.mark.asyncio
 

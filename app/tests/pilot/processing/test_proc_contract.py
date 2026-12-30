@@ -1,17 +1,15 @@
 import asyncio
-import copy
 import json
 import os
 import socket
 import sys
 from decimal import Decimal
-from pathlib import Path
 from uuid import UUID, uuid4
 
 import httpx
 import pytest
 from ..harness import ROOT
-from ..scenarios import Gateway, ready, report, tasks, wallet, finalize
+from ..scenarios import Gateway, ready, report, tasks, finalize
 
 pytestmark = pytest.mark.asyncio
 
