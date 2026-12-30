@@ -65,6 +65,7 @@
 | `check.summary` | finalized | GET `/checks/{check_id}/summary` → S10; чтение не запускает запрос модели |
 | `check.delete` | Учителю, в том числе finalized | Диалог S08 удаления всей проверки |
 | `notebook.delete` | Только editing/review в меню конкретной тетради | Диалог S08; после финала отсутствует |
+| `notebook.photo_count`, `notebook.no_photos` | Список тетрадей | Синяя карточка показывает число фото, включая локальную очередь. Ожидающие загрузки снимки указаны отдельно. Пустая карточка желтая |
 
 Операционные состояния видны в строках комплектов. Не выводим общий математический нулевой итог до подтверждений. Pending комплект не может выдать «пустую тетрадь без ошибок».
 
@@ -85,7 +86,9 @@
 | `capture.submit_stay` | Есть сохраненные фото, нет активной передачи | POST `/bundles/{bundle_id}/submit` с input_version_id; после 202 новый пустой draft той же тетради |
 | `capture.submit_next` | Те же условия, полная подпись в две строки | Тот же submit; после 202 открыть следующую тетрадь, при необходимости создать; без ожидания checker |
 | `capture.accepted` | Только после надежного приема submit | Краткий ненавязчивый статус; принятая работа продолжится при закрытии |
-| `notebook.next` | В пустом draft или при просмотре готовых материалов | Перейти к следующей тетради без submit; если draft непустой, сначала unsent |
+| `notebook.next` | Черновик пуст, есть хотя бы один снимок на сервере или в локальной очереди | Перейти к следующей тетради без повторной отправки |
+| `notebook.unreviewed`, `notebook.reviewed` | Есть готовые разборы | Сначала задачи без отзыва, затем задачи с отзывом. Пустые группы скрыты |
+| `notebook.confirmed`, `notebook.system_error` | У задачи есть отзыв | Галочка или крест показывают оценку проверки ИИ. Статус решения ученика указан отдельно |
 | `capture.unsent` | Попытка уйти с непустым draft / блокер S09 | Остаться и отправить одной из двух кнопок либо discard; отмена сохраняет draft |
 | `capture.discard` | В контексте непустого неотправленного комплекта | S08 delete.draft, затем DELETE `/input-versions/{input_version_id}`; не удаляет уже отправленные независимые комплекты |
 
@@ -116,10 +119,10 @@
 | `result.title` | Готовый TaskAnalysis, рядом check.notebook/check.task | Контекст сохраняется при просмотре других фото |
 | `result.enlarge` | У фото из photo_indices этой задачи | Полноэкранное увеличение; несколько фото с capture.photo, common.close возвращает в карточку |
 | `result.condition` | Непустое condition | Математическая запись из текущего TaskAnalysis |
-| `result.lines` | Непустое evidence | До четырех исходных строк с номерами фото; без выдуманного полного OCR |
+| `result.lines` | Непустое evidence | До четырех ключевых строк. Если найдено совпадение с первым неверным шагом, в блоке остаются только строки до него. Для комплекта из нескольких фото рядом с каждой строкой и первым неверным шагом показываем номер исходного фото. Для одного фото подпись у строк скрыта |
 | `result.error_found` | result=first_error_found | Первая ошибка ученика, не красный отзыв об ИИ |
-| `result.correct` | result=all_steps_correct | Корректность видимых записанных шагов, независимо от завершенности |
-| `result.incomplete` | completeness=incomplete | Отдельно + completeness_note при наличии; не добавляет ошибку |
+| `result.correct` | result=all_steps_correct и completeness отличен от incomplete | Ошибок в видимых шагах нет |
+| `result.incomplete` | completeness=incomplete | Желтая карточка «Решение не закончено» с пояснением completeness_note при наличии. При first_error_found также показываем ошибку. Сама незавершенность ошибкой не считается |
 | `result.completeness_unknown` | completeness=unknown | Не объявлять задачу завершенной; available note остается пояснением |
 | `result.first_error`, `result.rule`, `result.explanation`, `result.corrected` | first_error не null | wrong_latex, raw rule, explanation, corrected_latex соответственно; не создаем rule_id/confidence |
 | `review.help` | Перед кнопками оценки ИИ | Разъясняет смысл двух кнопок на каждой карточке |
@@ -193,6 +196,19 @@
 | Copy ID | Условие / место | Действие / результат |
 |---|---|---|
 | `summary.title` | Текущая сводка | Название проверки остается контекстом |
+| `summary.metric_total`, `summary.metric_total_hint` | succeeded, stale=false | Карточка общего числа тетрадей, включая пустые |
+| `summary.metric_clean`, `summary.metric_clean_hint` | Вторая карточка | Полностью подтвержденные тетради без ошибок |
+| `summary.metric_errors`, `summary.metric_errors_hint` | Третья карточка | Полностью подтвержденные тетради с ошибками |
+| `summary.metric_average`, `summary.metric_average_hint` | Четвертая карточка | Среднее первых ошибок на полностью подтвержденную тетрадь. При нулевом знаменателе выводятся прочерк и `summary.no_average` |
+| `summary.basis_short` | Под карточками | Число полностью подтвержденных тетрадей / всего тетрадей |
+| `summary.notes_title` | Есть хотя бы один ненулевой дополнительный счетчик | Ниже частых ошибок показываем только строки с положительным числом |
+| `summary.note_incomplete`, `summary.note_incomplete_hint` | Незаконченные решения | Незавершенность сама по себе не увеличивает число ошибок |
+| `summary.note_disputed`, `summary.note_disputed_hint` | Замечания к ИИ | Спорные разборы исключены из математического итога |
+| `summary.note_partial`, `summary.note_partial_hint` | Неполные тетради | Исключены из среднего |
+| `summary.note_unassessed`, `summary.note_unassessed_hint` | Задачи без результата | Ошибка ученика не установлена |
+| `summary.note_empty`, `summary.note_empty_hint` | Пустые тетради | Исключены из среднего |
+| `summary.note_skipped_tasks`, `summary.note_skipped_tasks_hint` | Пропущенные задачи | Число исключенных задач |
+| `summary.note_skipped_bundles`, `summary.note_skipped_bundles_hint` | Пропущенные комплекты | Число комплектов, количество задач в них неизвестно |
 | `summary.not_started` | summary.state=not_started | Материалы/первый шаг завершения; GET summary не запускает LLM |
 | `summary.pending` | queued/running | Ожидание отдельного AnalyticsJob; summary.materials доступна |
 | `summary.retry_wait` | retry_wait | Ожидание одного автоматического повтора временного сбоя аналитики, без параллельного ручного |
@@ -242,4 +258,4 @@
 7. Сводка pending/failed/blocked/unknown не содержит выдуманных чисел. Смена state → stale → явный refresh по can_refresh; comment-only не создает запуск. Retry только по can_retry=true при stale=false; stale+failed не позволяет retry. Stale+queued/blocked может разрешить can_refresh только сервер, running/unknown ждут исхода/сверки. История проверок возвращает к текущему результату; история запусков доступна staff, GET не вызывает LLM. Ноль с ненулевым знаменателем отличается от отсутствия данных.
 8. Повторный вход/другое устройство возвращает сохраненные материалы; 409 требует актуализации без молчаливой перезаписи. Staff видит разрешенные материалы, но не может менять отзыв/состав/запуски. При увеличении текста 200% и ширине 320px все действия остаются доступными.
 
-Механическая проверка каталога выполнена: JSON разбирается, все 157 messages ID явно встречаются выше, нет неизвестных ID, набор placeholder в строке равен описанному; все кнопки имеют назначение. 28 уникальных путей и 31 пара HTTP method/path сверены с итоговым OpenAPI; can_refresh и Notebook.number сверены со схемой. Результаты общего офлайн gate записаны в MOBILE_UX. Локальная проверка приложения/доступности, сеть, live LLM и публикация в этой задаче не выполнялись; эта спецификация не заменяет программную приемку.
+Скрипт [check_shared.py](check_shared.py) сверяет идентификаторы сообщений с каталогом и проверяет параметры подстановки каждой строки. Первоначальная сверка с OpenAPI охватывала 28 уникальных путей и 31 пару HTTP method/path, включая проверку can_refresh и Notebook.number по схеме. Результаты записаны в MOBILE_UX. Доступность экранов и работу с внешней моделью проверяют отдельно.
