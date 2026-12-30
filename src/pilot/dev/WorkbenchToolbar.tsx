@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { actions, type Action, type PilotApi } from '../api/client'
 import type { CheckListItem, Notebook } from '../api/contract'
 import { ApiError, errorText } from '../api/errors'
@@ -30,7 +30,7 @@ export default function WorkbenchToolbar({ api, intents, currentId, currentNoteb
   const running = useRef(false)
   const scenario = catalog?.scenarios.find(value => value.id === scenarioId) ?? catalog?.scenarios[0]
 
-  async function load(signal?: AbortSignal) {
+  const load = useCallback(async (signal?: AbortSignal) => {
     const response = await fetch('/ux-workbench/manifest.json', { signal, cache: 'no-store' })
     if (!response.ok) throw new Error('Каталог еще не подготовлен. Выполните seed UX-стенда.')
     const manifest = parseManifest(await response.json(), location.origin)
@@ -42,7 +42,7 @@ export default function WorkbenchToolbar({ api, intents, currentId, currentNoteb
       cursor = page.next_cursor ?? undefined
     } while (cursor)
     if (!signal?.aborted) { setCatalog(manifest); setChecks(items) }
-  }
+  }, [api])
 
   useEffect(() => {
     if (!WORKBENCH_ENABLED) return
@@ -51,7 +51,7 @@ export default function WorkbenchToolbar({ api, intents, currentId, currentNoteb
       if (!controller.signal.aborted) setMessage(messageFor(failure))
     })
     return () => controller.abort()
-  }, [api])
+  }, [load])
 
   useEffect(() => {
     if (!WORKBENCH_ENABLED || !currentId) { setNotebooks([]); return }

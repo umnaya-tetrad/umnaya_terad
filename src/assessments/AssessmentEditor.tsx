@@ -220,6 +220,7 @@ export function AssessmentEditor({ assessment, api, onChange, back }: {
     setPending(kind); setError(''); setNotice('')
     try {
       const blob = await api.getAssessmentPdf(assessment.id, kind, assessment.revision)
+      // oxlint-disable-next-line no-control-regex -- Имена файлов Windows не допускают управляющие символы U+0000–U+001F.
       const title = assessment.plan.title.replace(/[<>:"/\\|?*\u0000-\u001F]/g, ' ').trim().slice(0, 100)
       saveFile(blob, `${title || 'Контрольная работа'} - ${kind === 'student' ? 'задания' : 'ответы'}.pdf`)
     } catch (failure) { recordError(failure) }

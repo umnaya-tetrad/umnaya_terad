@@ -6,6 +6,7 @@
   "packageManager": "npm@10.9.9",
   "scripts": {
     "dev": "vite --host 0.0.0.0",
+    "lint": "oxlint --max-warnings 14 src tests/e2e vite.config.ts playwright.config.ts",
     "build": "tsc -b && vite build",
     "test": "vitest run src",
     "test:browser": "node scripts/pilot/browser_smoke.mjs",
@@ -26,6 +27,7 @@
     "@types/node": "22.19.4",
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
+    "oxlint": "1.100.0",
     "typescript": "7.0.2",
     "vitest": "5.0.5"
   }

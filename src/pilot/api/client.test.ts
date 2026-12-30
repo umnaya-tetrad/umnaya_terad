@@ -1,4 +1,4 @@
-import { describe, expect, test, vi } from 'vitest'
+import { assert, describe, expect, test, vi } from 'vitest'
 import { fixtureByName, fixtureTransport } from '../__fixtures__/transport'
 import { actions, PilotApi } from './client'
 import { ApiError } from './errors'
@@ -35,7 +35,8 @@ describe('application API', () => {
     expect(init?.credentials).toBe('same-origin')
     expect(new Headers(init?.headers).get('If-Match')).toBe('"11"')
     expect(new Headers(init?.headers).has('Content-Type')).toBe(false)
-    expect([...(init?.body as FormData).keys()]).toEqual(['file'])
+    assert.instanceOf(init?.body, FormData)
+    expect([...init.body.keys()]).toEqual(['file'])
   })
 
   test.each([
@@ -54,7 +55,10 @@ describe('application API', () => {
     const file = new File([new Uint8Array([0, 255, 3, 128])], name, { type, lastModified: 123456 })
     const transport = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json({}))
     await new PilotApi(transport).mutate(actions.uploadPhoto('version', file), { key: 'upload', revision: 1 })
-    const sent = (transport.mock.calls[0][1]?.body as FormData).get('file') as File
+    const body = transport.mock.calls[0][1]?.body
+    assert.instanceOf(body, FormData)
+    const sent = body.get('file')
+    assert.instanceOf(sent, File)
     expect(sent.type).toBe(expected)
     expect(sent.name).toBe(file.name)
     expect(sent.lastModified).toBe(file.lastModified)
