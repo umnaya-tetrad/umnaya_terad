@@ -121,7 +121,7 @@ test('REL-C27 200% text keeps content readable and actions usable', async ({ pag
   const submit = page.getByRole('button', { name: 'Отправить на проверку', exact: true })
   await expect(submit).toBeVisible()
   await submit.click()
-  await expect(page.getByText('Комплект принят. Можно снимать дальше или закрыть приложение.', { exact: false })).toBeVisible()
+  await expect(page.getByRole('status').filter({ hasText: 'Фото принято к обработке' })).toBeVisible()
   await noHorizontalScroll(page)
 })
 
@@ -153,18 +153,14 @@ test('REL-C27 dialogs, formula scrolling and photo zoom stay usable', async ({ p
   await expect(viewer).toBeHidden()
 
   await page.getByRole('button', { name: 'Отправить на проверку', exact: true }).click()
-  await expect(page.getByText('Комплект принят. Можно снимать дальше или закрыть приложение.', { exact: false })).toBeVisible()
+  await expect(page.getByRole('status').filter({ hasText: 'Фото принято к обработке' })).toBeVisible()
   await expect(page.getByRole('button', { name: /Задача 1/ }).first()).toBeVisible()
   await page.getByRole('button', { name: /Задача 1/ }).first().click()
 
-  const formula = page.locator('.formula').first()
-  if (await formula.count()) {
-    const scrollable = await formula.evaluate(element => ({
-      clientWidth: element.clientWidth,
-      scrollWidth: element.scrollWidth,
-      overflowX: getComputedStyle(element).overflowX,
-    }))
-    expect(['auto', 'scroll']).toContain(scrollable.overflowX)
-  }
+  const formulas = page.locator('.task-analysis .math-formula--fit')
+  await expect(formulas.first().locator('.katex').first()).toBeVisible()
+  await expect.poll(() => formulas.evaluateAll(items => items.every(element =>
+    element.scrollWidth <= element.clientWidth + 1 || ['auto', 'scroll'].includes(getComputedStyle(element).overflowX),
+  ))).toBe(true)
   await noHorizontalScroll(page)
 })

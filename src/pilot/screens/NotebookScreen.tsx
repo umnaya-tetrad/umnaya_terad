@@ -18,7 +18,7 @@ export function NotebookScreen({ api, check, notebook, initialBundle, busy, run,
   back: () => void; next: () => Promise<void>; review: (entry: TaskLocation) => void;
   emit: (name: Event['name'], entityId?: string) => void
 }) {
-  useUploads(uploads)
+  const queue = useUploads(uploads)
   const [localError, setLocalError] = useState('')
   const [unacceptedFiles, setUnacceptedFiles] = useState<File[]>()
   useEffect(() => {
@@ -32,7 +32,8 @@ export function NotebookScreen({ api, check, notebook, initialBundle, busy, run,
   const [viewer, setViewer] = useState<{ id: string; label: string }>()
   const [confirmation, setConfirmation] = useState<Confirmation>()
   const [uploading, setUploading] = useState(false)
-  const [accepted, setAccepted] = useState(false)
+  const [submittedInput, setSubmittedInput] = useState<string>()
+  const accepted = queue.some(item => item.kind === 'submit' && item.inputId === submittedInput && item.state === 'done')
   const [unsent, setUnsent] = useState(false)
   const availableBundles = notebook.bundles.filter(bundle => !bundle.draft || !uploads.sealed(bundle.draft.id))
   const draftBundle = availableBundles.find(bundle => bundle.id === bundleId && bundle.draft)
@@ -57,7 +58,7 @@ export function NotebookScreen({ api, check, notebook, initialBundle, busy, run,
 
   function select(files: File[]) {
     emit('photo_selected', draftBundle?.id)
-    setLocalError(''); setAccepted(false)
+    setLocalError(''); setSubmittedInput(undefined)
     if (!replace) {
       setUnacceptedFiles(files)
       void (async () => {
@@ -87,7 +88,6 @@ export function NotebookScreen({ api, check, notebook, initialBundle, busy, run,
     }
     void run(async refreshRevision => {
       setUploading(true)
-      setAccepted(false)
       try {
         await refreshRevision(sameDraft)
         let draftId = draft?.id
@@ -142,13 +142,15 @@ export function NotebookScreen({ api, check, notebook, initialBundle, busy, run,
     setLocalError('')
     void uploads.submit({ checkId: check.id, notebookId: notebook.id, bundleId: draftBundle.id, inputId: draft.id }, photoIds)
       .then(async () => {
-        setAccepted(true); setUnsent(false); setBundleId(undefined)
+        setSubmittedInput(draft.id); setUnsent(false); setBundleId(undefined)
         if (goNext) await run(next)
       }).catch(error => setLocalError(error instanceof Error ? error.message : 'Комплект не удалось сохранить.'))
   }
 
   function goBack() {
-    if (photos.length && !localFiles.length) {
+    // Uploaded records remain in the queue. Only a pending or failed transfer
+    // needs to allow navigation away from the unsent server draft.
+    if (photos.length && localFiles.every(file => file.state === 'uploaded')) {
       setUnsent(true)
       return
     }

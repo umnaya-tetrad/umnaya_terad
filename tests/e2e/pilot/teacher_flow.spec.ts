@@ -68,30 +68,17 @@ async function toCheckScreen(page: Page) {
   await expect(page.getByRole('button', { name: 'Завершить проверку', exact: true })).toBeVisible()
 }
 
-/**
- * Submit the current draft and tolerate the documented 409 path.
- *
- * Polling can advance the revision while a submit is in flight; the UI then
- * shows "Данные проверки изменились" with a refresh action (ux-flows, S06).
- * Acceptance follows that documented recovery instead of assuming a silent win.
- */
-async function submitDraft(page: Page, label: string) {
-  const conflict = page.getByRole('button', { name: 'Обновить страницу', exact: true })
-  for (let attempt = 1; attempt <= 3; attempt += 1) {
-    await page.getByRole('button', { name: label, exact: true }).click()
-    const settled = await Promise.race([
-      page.getByText('Комплект принят. Можно снимать дальше или закрыть приложение.', { exact: false })
-        .waitFor({ timeout: 8_000 }).then(() => 'accepted').catch(() => undefined),
-      conflict.waitFor({ timeout: 8_000 }).then(() => 'conflict').catch(() => undefined),
-    ])
-    if (settled === 'accepted') return
-    if (settled === 'conflict') {
-      await conflict.click()
-      await page.getByRole('button', { name: label, exact: true }).waitFor()
-      continue
-    }
-  }
-  throw new Error('Submit did not reach an accepted or documented conflict state')
+function deferRequest() {
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  return { gate, release }
+}
+
+async function submitDraft(page: Page) {
+  const receipt = page.waitForResponse('**/queued-submit')
+  await page.getByRole('button', { name: 'Отправить на проверку', exact: true }).click()
+  expect((await receipt).status()).toBe(202)
+  await expect(page.getByRole('status').filter({ hasText: 'Фото принято к обработке' })).toBeVisible()
 }
 
 /**
@@ -122,41 +109,21 @@ async function act(page: Page, label: string | RegExp, exact = true, timeout = 1
 
 /** Confirm this upload's receipt and newly saved preview, never an older tile. */
 async function upload(page: Page, file = PNG) {
-  const conflict = page.getByRole('button', { name: 'Обновить страницу', exact: true })
-  const gallery = page.getByRole('button', { name: 'Выбрать из галереи', exact: true })
   const previews = page.locator('.photo-tile')
   const before = await previews.count()
-  const conflictAlert = page.getByRole('alert').filter({ hasText: 'Данные проверки изменились.' })
-  const uploadAlert = page.getByRole('alert')
-  async function select() {
-    const receipt = page.waitForResponse(response => response.request().method() === 'POST' &&
-      /^\/api\/input-versions\/[^/]+\/photos$/.test(new URL(response.url()).pathname))
-      .then(response => ({ response })).catch(() => ({ response: undefined }))
-    const failure = uploadAlert.waitFor().then(() => ({ response: undefined })).catch(() => ({ response: undefined }))
-    const choosing = page.waitForEvent('filechooser')
-    await gallery.click()
-    await (await choosing).setFiles(file)
-    const { response } = await Promise.race([receipt, failure])
-    if (!response && !await conflictAlert.count()) {
-      throw new Error(`Upload failed before a receipt: ${await uploadAlert.textContent()}`)
-    }
-    if (!response || response.status() === 409) {
-      await expect(conflictAlert).toBeVisible()
-      return false
-    }
-    expect(response.status(), await response.text()).toBe(201)
-    await expect(previews).toHaveCount(before + 1)
-    await expect(page.getByText(`Фото ${before + 1} из ${before + 1}`, { exact: true })).toBeVisible()
-    return true
-  }
-  if (await select()) return
-  // One explicit recovery of the documented revision conflict. A failed file
-  // response (415/422/etc.) above fails immediately instead of being retried.
-  await test.step('Refresh after upload revision conflict and explicitly select the file again', async () => {
-    await conflict.click()
-    await expect(conflictAlert).toHaveCount(0)
-    expect(await select(), 'The explicit upload recovery must save the new file').toBe(true)
-  })
+  const receipt = page.waitForResponse('**/queued-photos')
+  await choosePhoto(page, file)
+  const response = await receipt
+  expect(response.request().method()).toBe('POST')
+  expect(response.status(), await response.text()).toBe(201)
+  await expect(previews).toHaveCount(before + 1)
+  await expect(page.getByText(`Фото ${before + 1} из ${before + 1}`, { exact: true })).toBeVisible()
+}
+
+async function choosePhoto(page: Page, file: string) {
+  const choosing = page.waitForEvent('filechooser')
+  await page.getByRole('button', { name: 'Выбрать из галереи', exact: true }).click()
+  await (await choosing).setFiles(file)
 }
 
 test('REL-C26 excluded surfaces stay absent in the assembled UI', async ({ page }) => {
@@ -196,12 +163,15 @@ test('REL-C08 uploads a page and rejects an unsupported file', async ({ page }) 
 
   // A filename-derived hint must never bypass the server's image-byte checks.
   const invalidPhoto = page.waitForResponse(response => response.request().method() === 'POST' &&
-    /^\/api\/input-versions\/[^/]+\/photos$/.test(new URL(response.url()).pathname))
+    /^\/api\/input-versions\/[^/]+\/queued-photos$/.test(new URL(response.url()).pathname))
   const choosing = page.waitForEvent('filechooser')
   await page.getByRole('button', { name: 'Выбрать из галереи', exact: true }).click()
   await (await choosing).setFiles({ name: 'fake.heic', mimeType: '', buffer: Buffer.from('%PDF-1.4 synthetic') })
   expect((await invalidPhoto).status()).toBe(422)
-  await expect(page.getByRole('alert')).toContainText('Фото не удалось прочитать.')
+  const queue = page.getByRole('region', { name: 'Фото на телефоне' })
+  await expect(queue.getByRole('alert')).toContainText('Фото не удалось прочитать.')
+  await expect(queue.getByRole('button', { name: 'Повторить загрузку' })).toBeVisible()
+  await expect(page.locator('.photo-tile')).toHaveCount(1)
 
   const photos = await page.request.get(`/api/checks/${harness.checkId()}`)
   const check = await photos.json()
@@ -210,14 +180,16 @@ test('REL-C08 uploads a page and rejects an unsupported file', async ({ page }) 
   const asset = await page.request.get(`/api/assets/${draft.photos[0].id}`)
   expect(asset.status()).toBe(200)
   expect(asset.headers()['cache-control']).toBe('private, no-store')
-  expect(harness.writes.filter(item => item.status >= 400).length).toBeLessThanOrEqual(1)
+  await toCheckScreen(page)
+  await expect(page.getByRole('button', { name: /^Тетрадь 1/ })).toContainText('Ожидает загрузки фото: 1')
+  expect(harness.writes.filter(item => item.status >= 400).map(item => item.status)).toEqual([422])
 })
 
 test('REL-C09 one page can yield several tasks; two photos can be one task', async ({ page }) => {
   const harness = await openHarness(page)
   await upload(page)
   await upload(page, HEIC)
-  await submitDraft(page, 'Отправить на проверку')
+  await submitDraft(page)
 
   const check = await waitForCheck(page, harness.checkId())
   const bundle = check.notebooks[0].bundles[0]
@@ -237,14 +209,57 @@ test('REL-C09 one page can yield several tasks; two photos can be one task', asy
   }
 })
 
+test('REL-C10 back warns about an unsent draft and acceptance waits for the server', async ({ page }) => {
+  const harness = await openHarness(page)
+  await upload(page)
+  await page.getByRole('button', { name: /Назад$/ }).click()
+  await expect(page.getByRole('alert')).toHaveText('В комплекте есть неотправленные фото. Отправьте их или удалите черновик.')
+  await expect(page.getByText('Фото 1 из 1', { exact: true })).toBeVisible()
+
+  const { gate, release } = deferRequest()
+  await page.route('**/queued-submit', async route => {
+    await gate
+    await route.continue()
+  })
+  const accepted = page.getByRole('status').filter({ hasText: 'Фото принято к обработке' })
+  try {
+    const sending = page.waitForRequest('**/queued-submit')
+    await page.getByRole('button', { name: 'Отправить на проверку', exact: true }).click()
+    await sending
+    await expect(page.getByRole('region', { name: 'Фото на телефоне' })).toBeVisible()
+    await expect(accepted).toHaveCount(0)
+  } finally {
+    release()
+  }
+  await expect(accepted).toBeVisible()
+  expect(harness.writes.filter(item => item.path.endsWith('/queued-submit')).map(item => item.status)).toEqual([202])
+})
+
 test('REL-C10 both send actions work and results do not wait for the camera', async ({ page }) => {
   const harness = await openHarness(page)
   const beforeSubmit = await page.request.get(`/api/checks/${harness.checkId()}`)
   expect((await beforeSubmit.json()).notebooks[0].bundles[0].job).toBeNull()
 
-  await upload(page)
-  await page.getByRole('button', { name: 'Отправить и перейти к следующей тетради', exact: true }).click()
-  await expect(page.getByRole('heading', { name: 'Тетрадь 2', exact: true })).toBeVisible()
+  const { gate, release } = deferRequest()
+  await page.route('**/queued-photos', async route => {
+    await gate
+    await route.continue()
+  }, { times: 1 })
+  const receipt = page.waitForResponse('**/queued-submit')
+  try {
+    const uploading = page.waitForRequest('**/queued-photos')
+    await choosePhoto(page, PNG)
+    await uploading
+    await page.getByRole('button', { name: 'Отправить и перейти к следующей тетради', exact: true }).click()
+    await expect(page.getByRole('heading', { name: 'Тетрадь 2', exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Выбрать из галереи' })).toBeEnabled()
+    await expect(page.getByLabel('Очередь загрузки')).toContainText('Фото загружаются в фоне: 1')
+    const waiting = await (await page.request.get('/api/checks/' + harness.checkId())).json()
+    expect(waiting.notebooks[0].bundles[0].job).toBeNull()
+  } finally {
+    release()
+  }
+  expect((await receipt).status()).toBe(202)
 
   const afterNext = await page.request.get(`/api/checks/${harness.checkId()}`)
   const submitted = await afterNext.json()
@@ -252,7 +267,7 @@ test('REL-C10 both send actions work and results do not wait for the camera', as
   expect(submitted.notebooks[0].bundles[0].current_input.photos.length).toBe(1)
 
   await upload(page)
-  await submitDraft(page, 'Отправить на проверку')
+  await submitDraft(page)
 
   const busy = await waitForCheck(page, harness.checkId())
   const submittedBundles = busy.notebooks
@@ -264,7 +279,7 @@ test('REL-C10 both send actions work and results do not wait for the camera', as
     expect(bundle.tasks.length).toBeGreaterThan(0)
   }
   // Both sends use one submit each; the draft holder below carries no Job.
-  const submits = harness.writes.filter(item => item.path.endsWith('/submit'))
+  const submits = harness.writes.filter(item => item.path.endsWith('/queued-submit'))
   expect(submits.length).toBe(2)
   expect(submits.every(item => item.status === 202)).toBe(true)
   expect(busy.notebooks[0].bundles[0].current_input.photos.length).toBe(1)
@@ -274,14 +289,13 @@ test('REL-C10 both send actions work and results do not wait for the camera', as
 test('REL-C11 reviews are per-task and the red state does not retry', async ({ page }) => {
   const harness = await openHarness(page)
   await upload(page)
-  await page.getByRole('button', { name: 'Отправить на проверку', exact: true }).click()
-  await expect(page.getByText('Комплект принят. Можно снимать дальше или закрыть приложение.', { exact: false })).toBeVisible()
+  await submitDraft(page)
 
   const ready: any = await waitForCheck(page, harness.checkId())
   const tasks = ready.notebooks[0].bundles[0].tasks
   expect(tasks.length).toBeGreaterThan(0)
   const reviewable = tasks.filter((task: any) => task.analysis.result !== 'not_assessed')
-  expect(reviewable.length).toBeGreaterThan(0)
+  expect(reviewable.length).toBeGreaterThan(1)
 
   await toCheckScreen(page)
   await page.getByRole('button', { name: 'Посмотреть разборы', exact: true }).click()
@@ -298,26 +312,24 @@ test('REL-C11 reviews are per-task and the red state does not retry', async ({ p
   expect(stored.review.state).toBe('confirmed')
   expect(afterAgree.notebooks[0].bundles[0].job.state).toBe('succeeded')
 
-  if (reviewable.length > 1) {
-    const second = reviewable[1]
-    await page.getByRole('button', { name: 'Следующий разбор', exact: true }).click()
-    await page.getByRole('button', { name: /Ошибка в проверке ИИ/ }).click()
-    await expect(page.getByText('Отзыв сохранен', { exact: true })).toBeVisible()
-    const afterRed = await (await page.request.get(`/api/checks/${harness.checkId()}`)).json()
-    const red = afterRed.notebooks[0].bundles[0].tasks.find(
-      (task: { task_id: string }) => task.task_id === second.task_id,
-    )
-    expect(red.review.state).toBe('system_error')
-    expect(afterRed.notebooks[0].bundles[0].job.state).toBe('succeeded')
-    expect(harness.writes.filter(item => item.path.endsWith('/retry')).length).toBe(0)
-  }
+  const second = reviewable[1]
+  await page.getByRole('button', { name: 'Следующий разбор', exact: true }).click()
+  await page.getByRole('button', { name: /Ошибка в проверке ИИ/ }).click()
+  await expect(page.getByText('Отзыв сохранен', { exact: true })).toBeVisible()
+  const afterRed = await (await page.request.get(`/api/checks/${harness.checkId()}`)).json()
+  const red = afterRed.notebooks[0].bundles[0].tasks.find(
+    (task: { task_id: string }) => task.task_id === second.task_id,
+  )
+  expect(red.review.state).toBe('system_error')
+  expect(afterRed.notebooks[0].bundles[0].job.state).toBe('succeeded')
+  expect(harness.writes.filter(item => item.path.endsWith('/retry')).length).toBe(0)
   expect(harness.errors).toEqual([])
 })
 
 test('REL-C19 two-step finish blocks unresolved work and creates a summary', async ({ page }) => {
   const harness = await openHarness(page)
   await upload(page)
-  await submitDraft(page, 'Отправить на проверку')
+  await submitDraft(page)
 
   await toCheckScreen(page)
   await act(page, 'Завершить проверку')
@@ -338,8 +350,7 @@ test('REL-C19 two-step finish blocks unresolved work and creates a summary', asy
 
   await page.getByRole('button', { name: 'Посмотреть разборы', exact: true }).click()
 
-  // Review every ready card. The queue shrinks after each save, so the loop is
-  // bounded by the actual task count read from the API, not by a UI guess.
+  // Review each fixture task and require a saved response for every card.
   const ready = await (await page.request.get(`/api/checks/${harness.checkId()}`)).json()
   const total = ready.notebooks
     .flatMap((notebook: any) => notebook.bundles)
@@ -349,22 +360,28 @@ test('REL-C19 two-step finish blocks unresolved work and creates a summary', asy
 
   for (let index = 0; index < total; index += 1) {
     const agree = page.getByRole('button', { name: /Согласен с проверкой/ })
-    if (await agree.count() === 0) break
-    await agree.first().click()
+    await agree.click()
     await expect(page.getByText('Отзыв сохранен', { exact: true })).toBeVisible({ timeout: 15_000 })
     const next = page.getByRole('button', { name: 'Следующий разбор', exact: true })
-    if (await next.count() === 0) break
+    if (index === total - 1) {
+      await expect(next).toHaveCount(0)
+      break
+    }
     await next.click()
     await expect(page.getByRole('heading', { name: /^Разбор задачи/ }).first()).toBeVisible()
   }
   await page.getByRole('button', { name: /Назад$/ }).click()
-  await act(page, 'Завершить и создать сводку')
+  await page.getByRole('button', { name: 'Завершить и создать сводку', exact: true }).click()
+  await expect(page.getByRole('dialog')).toBeVisible()
   await act(page, 'Да, завершить', false)
 
   const finalized = await waitForFinalized(page, harness.checkId())
   expect(finalized.phase).toBe('finalized')
   expect(finalized.summary.state).toBe('succeeded')
   expect(finalized.summary.result).not.toBeNull()
+  await expect(page.locator('.summary-metric').filter({ hasText: 'Всего тетрадей' })
+    .locator('.summary-metric-value')).toHaveText('1')
+  await expect(page.locator('.summary-basis strong')).toHaveText('1 / 1')
   expect(harness.writes.filter(item => item.path.endsWith('/finalize') && item.status === 202).length).toBe(1)
   expect(harness.errors).toEqual([])
 })
@@ -372,7 +389,7 @@ test('REL-C19 two-step finish blocks unresolved work and creates a summary', asy
 test('REL-C13 a new input generation drops old reviews', async ({ page }) => {
   const harness = await openHarness(page)
   await upload(page)
-  await submitDraft(page, 'Отправить на проверку')
+  await submitDraft(page)
 
   const ready = await waitForCheck(page, harness.checkId())
   const task = ready.notebooks[0].bundles[0].tasks.find(
@@ -422,14 +439,6 @@ test('REL-C13 a new input generation drops old reviews', async ({ page }) => {
   expect(harness.errors).toEqual([])
 })
 
-async function draftId(page: Page): Promise<string> {
-  const url = new URL(page.url())
-  const id = url.searchParams.get('check')
-  const response = await page.request.get(`/api/checks/${id}`)
-  const check = await response.json()
-  return check.notebooks[0].bundles[0].draft.id
-}
-
 async function waitForCheck(page: Page, checkId: string, timeout = 60_000) {
   const deadline = Date.now() + timeout
   let last: any
@@ -439,7 +448,7 @@ async function waitForCheck(page: Page, checkId: string, timeout = 60_000) {
     const bundles = last.notebooks.flatMap((book: any) => book.bundles)
     const busy = bundles.some((bundle: any) => ['queued', 'running', 'retry_wait'].includes(bundle.job?.state))
     const analysed = bundles.every((bundle: any) => !bundle.current_input || bundle.tasks.length > 0)
-    if (!busy && analysed) return last
+    if (!busy && analysed && bundles.some((bundle: any) => bundle.current_input)) return last
     await page.waitForTimeout(500)
   }
   throw new Error(`Check did not settle: ${JSON.stringify(last?.notebooks?.map((b: any) => b.bundles.map((x: any) => x.job?.state)))}`)

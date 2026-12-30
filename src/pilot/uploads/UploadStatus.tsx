@@ -32,7 +32,7 @@ export function UploadStatus({ queue, checkId, notebookId, compact = false, open
     {items.map(item => <article className="notice stack" key={item.id}>
       {item.kind === 'photo' ? <>
         <LocalPhoto item={item} />
-        <p>{item.state === 'queued' ? 'Фото сохранено на телефоне. Ожидает загрузки.'
+        <p role={item.state === 'error' ? 'alert' : undefined}>{item.state === 'queued' ? 'Фото сохранено на телефоне. Ожидает загрузки.'
           : item.state === 'preparing' ? 'Подготавливаем фото'
           : item.state === 'saving' ? 'Фото передано. Сохраняем на сервере…'
           : item.state === 'uploading' ? `Загружаем фото: ${Math.round(item.progress * 100)}%` : item.error}</p>
