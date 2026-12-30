@@ -12,7 +12,11 @@ const login = process.env.PILOT_FIXTURE_TEACHER_1_LOGIN
 const password = process.env.PILOT_FIXTURE_TEACHER_1_PASSWORD
 assert.ok(login && password, 'Set the local fixture teacher credentials in the process environment.')
 
-const origin = 'http://127.0.0.1:5173'
+const port = process.env.PILOT_ACCEPTANCE_PORT || process.env.PILOT_FRONTEND_PORT || '5173'
+const origin = process.env.PILOT_BASE_URL || `http://127.0.0.1:${port}`
+assert.match(origin, /^http:\/\/127\.0\.0\.1:\d+$/)
+assert.equal(compose('port', 'frontend', '5173').trim(), new URL(origin).host)
+assert.equal(compose('exec', '-T', 'worker', 'printenv', 'PILOT_TRANSPORT').trim(), 'fixture')
 const browser = await chromium.launch({ channel: 'chrome', headless: true })
 let workerStopped = false
 try {
@@ -70,11 +74,13 @@ try {
   await button(/Назад$/).click()
   await sameText('В комплекте есть неотправленные фото. Отправьте их или удалите черновик.').waitFor()
   await sameText('Фото 1 из 1').waitFor()
+  const firstSubmit = page.waitForResponse('**/queued-submit')
   await button('Отправить и перейти к следующей тетради').click()
   await page.getByRole('heading', { name: 'Тетрадь 2', exact: true }).waitFor()
+  assert.equal((await firstSubmit).status(), 202)
   await upload()
   await button('Отправить на проверку').click()
-  await sameText('Комплект принят. Можно снимать дальше или закрыть приложение.').waitFor()
+  await sameText('Фото принято к обработке').waitFor()
   if (verifyRestart) {
     const before = await (await mobile.request.get(checkUrl)).json()
     const jobs = before.notebooks.flatMap(book => book.bundles.map(bundle => bundle.job).filter(Boolean))
@@ -106,9 +112,10 @@ try {
   await button(/Назад$/).click()
   await button('Завершить и создать сводку').click()
   await button('Да, завершить').click()
-  await sameText('Тетрадей в проверке: 2').waitFor()
+  const notebooks = page.locator('.summary-metric').filter({ hasText: 'Всего тетрадей' }).getByText('2', { exact: true })
+  await notebooks.waitFor()
   await page.reload()
-  await sameText('Тетрадей в проверке: 2').waitFor()
+  await notebooks.waitFor()
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320)
 
   const response = await mobile.request.get(checkUrl)
@@ -129,7 +136,7 @@ try {
     assert.equal(photo.headers()['cache-control'], 'private, no-store')
     assert.ok((await photo.body()).length > 0)
   }
-  assert.equal(writeStatuses.filter(({ path, status }) => path.endsWith('/submit') && status === 202).length, 2)
+  assert.deepEqual(writeStatuses.filter(({ path }) => path.endsWith('/queued-submit')).map(item => item.status), [202, 202])
   assert.equal(writeStatuses.filter(({ path, status }) => path.endsWith('/finalize') && status === 202).length, 1)
   assert.deepEqual(writeStatuses.filter(({ status }) => status >= 400), [])
   assert.deepEqual(pageErrors, [])

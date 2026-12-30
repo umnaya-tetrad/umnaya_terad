@@ -48,7 +48,8 @@ try {
   let rejectedReviewKey
   const replyMutation = (route, status, entity_id, job = null) => {
     const headers = route.request().headers()
-    assert.equal(headers['if-match'], '"' + check.revision + '"')
+    if (route.request().url().includes('/queued-')) assert.equal(headers['if-match'], undefined)
+    else assert.equal(headers['if-match'], '"' + check.revision + '"')
     assert.match(headers['idempotency-key'], /^[0-9a-f-]{36}$/)
     check.revision++
     return route.fulfill({ status, json: { check_id: check.id, check_revision: check.revision, entity_id, job } })
@@ -127,7 +128,7 @@ try {
       book.bundles.push(bundle)
       return replyMutation(route, 201, bundle.id)
     }
-    if (method === 'POST' && /^\/api\/input-versions\/[^/]+\/photos$/.test(path)) {
+    if (method === 'POST' && /^\/api\/input-versions\/[^/]+\/queued-photos$/.test(path)) {
       assert.match(request.headers()['content-type'], /^multipart\/form-data; boundary=/)
       const id = path.split('/')[3]
       const draft = check.notebooks.flatMap(item => item.bundles).find(bundle => bundle.draft?.id === id)?.draft
@@ -136,10 +137,10 @@ try {
       draft.photos.push(item)
       return replyMutation(route, 201, item.id)
     }
-    if (method === 'POST' && /^\/api\/bundles\/[^/]+\/submit$/.test(path)) {
+    if (method === 'POST' && /^\/api\/bundles\/[^/]+\/queued-submit$/.test(path)) {
       const bundle = check.notebooks.flatMap(item => item.bundles).find(item => item.id === path.split('/')[3])
       assert.ok(bundle?.draft?.photos.length)
-      assert.deepEqual(request.postDataJSON(), { input_version_id: bundle.draft.id })
+      assert.deepEqual(request.postDataJSON(), { input_version_id: bundle.draft.id, photo_ids: bundle.draft.photos.map(photo => photo.id) })
       bundle.current_input = { ...bundle.draft, state: 'sealed' }
       bundle.draft = null
       bundle.job = { ...fixture('submitBundle').body.job, id: randomUUID(), input_id: bundle.current_input.id, state: 'queued' }
@@ -201,8 +202,10 @@ try {
   await page.getByRole('button', { name: 'Выбрать из галереи' }).waitFor()
   await page.locator('input[type=file]').last().setInputFiles('src/pilot/__fixtures__/media/synthetic-page.png')
   await page.getByText('Фото 1 из 1', { exact: true }).waitFor()
+  const accepted = page.waitForResponse(r => r.url().endsWith('/queued-submit') && r.status() === 202)
   await page.getByRole('button', { name: 'Отправить и перейти к следующей тетради' }).click()
   await page.getByRole('heading', { name: 'Тетрадь ' + (number + 1) }).waitFor()
+  await accepted
   assert.equal(submitted, 1)
   await page.getByRole('button', { name: /Назад$/ }).click()
   await page.getByRole('button', { name: 'Удалить тетрадь', exact: true }).last().click()
@@ -218,7 +221,7 @@ try {
   await page.getByRole('dialog').getByRole('button', { name: 'Удалить', exact: true }).click()
   await page.getByText('Данные проверки изменились.', { exact: false }).waitFor()
   assert.ok(rejectedDelete)
-  await page.getByRole('button', { name: 'Тетрадь ' + (number + 1), exact: true }).waitFor()
+  await page.getByRole('button', { name: 'Тетрадь ' + (number + 1) + ' Пока фото для тетради не загружено' }).waitFor()
 
   await page.getByRole('button', { name: 'Завершить проверку', exact: true }).click()
   await page.getByText('Еще обрабатываются комплекты:', { exact: false }).waitFor()
@@ -235,22 +238,22 @@ try {
   assert.equal(finalized, 1)
   check.summary = lifecycle['saved-analytics'].summary
   check.revision++
-  await page.getByText('Тетрадей в проверке: 1', { exact: true }).waitFor()
+  await page.locator('.summary-metric').filter({ hasText: 'Всего тетрадей' }).getByText('1', { exact: true }).waitFor()
   for (const width of [320, 375, 390, 1280]) {
     await page.setViewportSize({ width, height: 760 })
     for (const fontSize of [18, 36]) {
       const textScale = await page.addStyleTag({ content: 'html { font-size: ' + fontSize + 'px !important; }' })
-      const metrics = page.locator('ul.metrics > li')
-      assert.ok(await metrics.getByText(/В расчете полностью подтвержденных тетрадей/).isVisible())
-      assert.ok(await metrics.getByText(/Без найденных математических ошибок/).isVisible())
+      const metrics = page.locator('.summary-metric')
+      assert.ok(await page.getByText(/Полностью подтвержденных тетрадей/).isVisible())
+      assert.ok(await metrics.getByText('Без ошибок', { exact: true }).isVisible())
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width)
       assert.ok(await metrics.evaluateAll(items => items.every(item => item.scrollWidth <= item.clientWidth)))
-      assert.ok((await page.getByRole('button', { name: 'Открыть материалы', exact: true }).boundingBox()).height >= 48)
+      assert.ok((await page.getByRole('button', { name: /К разборам$/ }).boundingBox()).height >= 48)
       await textScale.evaluate(element => element.remove())
     }
   }
   await page.setViewportSize({ width: 320, height: 760 })
-  await page.getByRole('button', { name: 'Открыть материалы', exact: true }).click()
+  await page.getByRole('button', { name: /К разборам$/ }).click()
   await page.getByRole('button', { name: 'Открыть сводку', exact: true }).waitFor()
   assert.equal(await page.getByRole('button', { name: 'Добавить тетрадь', exact: true }).count(), 0)
 
@@ -266,9 +269,9 @@ try {
   await page.getByRole('heading', { name: /Разбор задачи/ }).waitFor()
   const continuation = check.notebooks.flatMap(book => book.bundles.flatMap(bundle => bundle.tasks))
     .find(task => task.analysis.photo_indices.length === 2).analysis
-  assert.deepEqual(await page.locator('ol.evidence small').allTextContents(),
-    continuation.evidence.slice(0, 4).map(line => 'Фото ' + line.photo_index + ' из 2'))
-  assert.equal(await page.locator('.first-error small').textContent(), 'Фото 2 из 2')
+  assert.deepEqual(await page.locator('.task-key-line .task-photo-ref').allTextContents(),
+    continuation.evidence.slice(0, 2).map(line => 'Фото ' + line.photo_index + ' из 2'))
+  assert.equal(await page.locator('.task-wrong-step .task-photo-ref').textContent(), 'Фото 2 из 2')
   assert.equal(await page.getByRole('button', { name: /Увеличить фото/ }).count(), 2)
   const reviewScale = await page.addStyleTag({ content: 'html { font-size: 36px !important; }' })
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320)
@@ -285,7 +288,7 @@ try {
     assert.equal(await page.getByRole('button', { name: 'Повторить проверку комплекта', exact: true }).count(), Number(skipped.job.can_retry))
   }
   await showCheck('skipped-unknown-attempt-reserve-retained', 'finalized')
-  await page.getByRole('button', { name: 'Открыть материалы', exact: true }).click()
+  await page.getByRole('button', { name: /К разборам$/ }).click()
   await page.getByRole('button', { name: /^Тетрадь 1/ }).click()
   await page.getByText('Комплект пропущен. Математического итога нет.', { exact: true }).waitFor()
   assert.equal(await page.getByRole('button', { name: 'Изменить фото комплекта', exact: true }).count(), 0)
