@@ -25,6 +25,7 @@ const secondTeacher = credentials('TEACHER_2')
 const api = await request.newContext({ baseURL: origin, extraHTTPHeaders: { Origin: origin } })
 const browser = await chromium.launch({ channel: 'chrome', headless: true })
 let workerStopped = false
+let unknownJob
 
 async function json(client, method, path, status, data, headers) {
   const response = await client.fetch(`/api${path}`, { method, data, headers })
@@ -38,27 +39,62 @@ function write(revision) {
   return headers
 }
 
-const runUnknown = `
-import asyncio
+// An unknown attempt holds one of the two dispatch slots even after skip.
+// Reconcile only the synthetic attempt created here, never a provider request.
+const fixtureAttempt = `
+import asyncio, sys
 from pathlib import Path
+from uuid import UUID, uuid4
 import asyncpg
 from config import get_settings
 from pilot.domain.services import create_services
+from pilot.processing.funds import digest
+from pilot.processing.reconciliation import ReconciliationEvidence, reconcile_attempt
 from pilot.processing.worker import run_once
 
 async def main():
     settings = get_settings()
     async with asyncpg.create_pool(settings.database_url) as pool:
         svc = create_services(pool, Path(settings.pilot_storage_root), settings)
-        assert svc.mode == "fixture"
-        svc.fixture_scenario = "unknown"
-        assert await run_once(svc)
+        if svc.mode != "fixture":
+            raise RuntimeError("Fixture mode required")
+        job = UUID(sys.argv[2])
+        if sys.argv[1] == "dispatch":
+            waiting = await pool.fetch("SELECT id FROM pilot_jobs WHERE state IN ('queued','retry_wait')")
+            if [row["id"] for row in waiting] != [job]:
+                raise RuntimeError("Run followups on an idle fixture stack")
+            svc.fixture_scenario = "unknown"
+            if not await run_once(svc):
+                raise RuntimeError("Fixture job was not dispatched")
+            return
+        if sys.argv[1] != "reconcile":
+            raise RuntimeError("Unknown fixture operation")
+        rows = await pool.fetch("""
+            SELECT id FROM pilot_attempts WHERE job_id=$1 AND transport_mode='fixture'
+            AND state='unknown' AND diagnostics->>'error_code'='fixture_unknown'
+        """, job)
+        if len(rows) != 1:
+            raise RuntimeError("Expected this job's single fixture_unknown attempt")
+        attempt = rows[0]["id"]
+        proof = dict(attempt_id=attempt, job_id=job, scenario="fixture_unknown", actual_cost_rub=0)
+        result = await reconcile_attempt(svc, attempt_id=attempt, outcome="rejected",
+            evidence=ReconciliationEvidence(reference="fixture_unknown:" + str(job), sha256=digest(proof)),
+            operator_ref="browser-followups-fixture", request_id=uuid4())
+        if not result.changed or result.held_rub != 0:
+            raise RuntimeError("Fixture reservation was not released")
 
 asyncio.run(main())
 `
 
 function budget() {
   return JSON.parse(compose('exec', '-T', 'backend', 'python', '-m', 'pilot.processing.budget', 'status'))
+}
+
+function reconcileFixture() {
+  if (!unknownJob) return
+  const job = unknownJob
+  unknownJob = undefined
+  compose('exec', '-T', 'backend', 'python', '-c', fixtureAttempt, 'reconcile', job)
 }
 
 async function login(page, credential) {
@@ -130,11 +166,13 @@ try {
   assert.equal(upload.status(), 201)
   const uploaded = await upload.json()
   const submitted = await json(api, 'POST', bundlePath + '/submit', 202, { input_version_id: originalDraft }, write(uploaded.check_revision))
-  compose('run', '--rm', '--no-deps', 'worker', 'python', '-c', runUnknown)
+  const baseline = budget().held_rub
+  compose('run', '--rm', '--no-deps', 'worker', 'python', '-c', fixtureAttempt, 'dispatch', submitted.job.id)
+  unknownJob = submitted.job.id
   current = await read()
   assert.equal(select(current).job.state, 'unknown')
   const held = budget().held_rub
-  assert.ok(Number(held) > 0)
+  assert.ok(Number(held) > Number(baseline))
   await json(api, 'POST', bundlePath + '/skip', 200, { input_version_id: originalDraft }, write(current.revision))
   const skipped = select(await read())
   assert.ok(skipped.skipped)
@@ -176,7 +214,7 @@ try {
   assert.equal(budget().held_rub, held)
   await createDraft()
   const replaced = replacementPage.waitForResponse(result =>
-    result.request().method() === 'POST' && new URL(result.url()).pathname === '/api' + bundlePath + '/submit',
+    result.request().method() === 'POST' && new URL(result.url()).pathname === '/api' + bundlePath + '/queued-submit',
   )
   await replacementPage.getByRole('button', { name: 'Отправить на проверку', exact: true }).click()
   assert.equal((await replaced).status(), 202)
@@ -186,11 +224,13 @@ try {
   assert.notEqual(latest.job.id, submitted.job.id)
   assert.equal(latest.job.state, 'queued')
   assert.equal(budget().held_rub, held)
+  reconcileFixture()
+  assert.equal(Number(budget().held_rub), Number(baseline))
   await replacementContext.close()
   compose('start', 'worker')
   workerStopped = false
   await waitForReady(checkPath)
-  console.log('PASS APP-F01: skipped unknown bundle can create, discard, and submit a replacement; its original financial hold survived.')
+  console.log('PASS APP-F01: replacement retained the original hold until explicit fixture reconciliation, then completed.')
 
   const observed = await browser.newContext()
   const page = await observed.newPage()
@@ -295,7 +335,11 @@ try {
   }
   console.log('PASS APP-F03: events under the original actor before logout; offline/hung delivery, failed logout and cross-tab account change.')
 } finally {
-  await browser.close()
-  await api.dispose()
-  if (workerStopped) compose('start', 'worker')
+  try {
+    reconcileFixture()
+  } finally {
+    if (workerStopped) compose('start', 'worker')
+    await browser.close()
+    await api.dispose()
+  }
 }
