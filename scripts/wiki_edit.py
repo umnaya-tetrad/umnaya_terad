@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 WIKI = ROOT / "wiki"
 STATE = ROOT / "team/local/wiki-edits"
 PENDING = STATE / "pending.json"
-ROLES = ("hq", "engineering", "ux", "research", "vision", "tools")
+ROLES = ("hq", "engineering", "qa", "ux", "research", "vision", "tools")
 SLUG = r"[a-z0-9][a-z0-9-]*"
 
 

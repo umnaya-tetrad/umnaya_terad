@@ -1,6 +1,6 @@
 # Первоисточники проекта
 
-Документов — 166. Тематических групп — 23.
+Документов — 167. Тематических групп — 23.
 
 Каталог собран по исходным файлам. Версию и дату проверяй внутри документа.
 
@@ -120,13 +120,14 @@
 - [Результат направления](../team/templates/RESULT.md) · `team/templates/RESULT.md`
 - [Цель](../team/templates/BRIEF.md) · `team/templates/BRIEF.md`
 
-## Навыки агентов · 10
+## Навыки агентов · 11
 
 - [Внутренние инструменты](../.agents/skills/smartnote-tools/SKILL.md) · `.agents/skills/smartnote-tools/SKILL.md`
 - [Вход в контекст SmartNote](../.agents/skills/smartnote-pilot/SKILL.md) · `.agents/skills/smartnote-pilot/SKILL.md`
 - [Работа с LLM Wiki](../.agents/skills/smartnote-wiki/SKILL.md) · `.agents/skills/smartnote-wiki/SKILL.md`
 - [Ревью кода и документации перед публикацией](../.agents/skills/smartnote-preflight/SKILL.md) · `.agents/skills/smartnote-preflight/SKILL.md`
 - [Синхронизация документации SmartNote](../.agents/skills/smartnote-doc-sync/SKILL.md) · `.agents/skills/smartnote-doc-sync/SKILL.md`
+- [Умная тетрадь · QA](../.agents/skills/smartnote-qa/SKILL.md) · `.agents/skills/smartnote-qa/SKILL.md`
 - [Умная тетрадь · UX/UI](../.agents/skills/smartnote-ux/SKILL.md) · `.agents/skills/smartnote-ux/SKILL.md`
 - [Умная тетрадь · Видение продукта](../.agents/skills/smartnote-vision/SKILL.md) · `.agents/skills/smartnote-vision/SKILL.md`
 - [Умная тетрадь · Исследования и идеи](../.agents/skills/smartnote-research/SKILL.md) · `.agents/skills/smartnote-research/SKILL.md`

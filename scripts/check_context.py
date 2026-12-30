@@ -10,7 +10,7 @@ import sys
 from urllib.parse import unquote, urlsplit
 
 SKILLS = ('smartnote-pilot', 'smartnote-doc-sync', 'smartnote-preflight',
-          'smartnote-hq', 'smartnote-engineering', 'smartnote-ux', 'smartnote-research',
+          'smartnote-hq', 'smartnote-engineering', 'smartnote-qa', 'smartnote-ux', 'smartnote-research',
           'smartnote-vision', 'smartnote-tools', 'smartnote-wiki')
 SKIP_DIRS = {'.git', 'node_modules', '.venv', 'venv', '__pycache__', '.pytest_cache', 'dist', 'build'}
 TEXT_SUFFIXES = {'.md', '.html', '.json', '.jsonl', '.py', '.js', '.ts', '.tsx', '.yaml', '.yml', '.toml', '.txt', '.mmd'}
