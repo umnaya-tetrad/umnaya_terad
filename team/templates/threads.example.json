@@ -12,6 +12,11 @@
       "threadId": null,
       "skill": ".agents/skills/smartnote-engineering/SKILL.md"
     },
+    "qa": {
+      "title": "QA",
+      "threadId": null,
+      "skill": ".agents/skills/smartnote-qa/SKILL.md"
+    },
     "ux": {
       "title": "UX/UI",
       "threadId": null,
