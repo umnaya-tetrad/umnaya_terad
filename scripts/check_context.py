@@ -9,7 +9,9 @@ import re
 import sys
 from urllib.parse import unquote, urlsplit
 
-SKILLS = ('smartnote-pilot', 'smartnote-doc-sync', 'smartnote-preflight')
+SKILLS = ('smartnote-pilot', 'smartnote-doc-sync', 'smartnote-preflight',
+          'smartnote-hq', 'smartnote-engineering', 'smartnote-ux', 'smartnote-research',
+          'smartnote-vision', 'smartnote-tools', 'smartnote-wiki')
 SKIP_DIRS = {'.git', 'node_modules', '.venv', 'venv', '__pycache__', '.pytest_cache', 'dist', 'build'}
 TEXT_SUFFIXES = {'.md', '.html', '.json', '.jsonl', '.py', '.js', '.ts', '.tsx', '.yaml', '.yml', '.toml', '.txt', '.mmd'}
 SECRET = re.compile(r'gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|sk-[A-Za-z0-9_-]{32,}|AIza[0-9A-Za-z_-]{30,}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----')
@@ -48,7 +50,9 @@ def local_target(root: Path, source: Path, raw: str):
 def validate(root: Path):
     errors = []
     count = 0
-    files = [p for p in root.rglob('*') if p.is_file() and not any(x in SKIP_DIRS for x in p.relative_to(root).parts[:-1])]
+    files = [p for p in root.rglob('*') if p.is_file()
+             and p.relative_to(root).parts[:2] not in {('team', 'local'), ('wiki', 'local')}
+             and not any(x in SKIP_DIRS for x in p.relative_to(root).parts[:-1])]
     for p in files:
         rel = p.relative_to(root).as_posix()
         if p.name == '.env' or (p.name.startswith('.env.') and p.name != '.env.example'):
@@ -132,7 +136,7 @@ def main():
         for error in errors:
             print('- '+error)
         return 1
-    print(f'PASS: {len(files)} files, {count} local links; entry points, 3 skills and decision registers are coherent.')
+    print(f'PASS: {len(files)} files, {count} local links; entry points, {len(SKILLS)} skills and decision registers are coherent.')
     print('Scope: structural validation only; code/doc semantics require smartnote-preflight.')
     return 0
 

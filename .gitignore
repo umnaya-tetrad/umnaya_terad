@@ -15,3 +15,8 @@ dist/
 playwright-report/
 test-results/
 *.tsbuildinfo
+
+# Developer-only knowledge and chat routing
+/wiki/local/
+/team/local/
+/team/threads.json

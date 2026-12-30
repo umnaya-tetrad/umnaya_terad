@@ -1,0 +1,36 @@
+{
+  "projectId": null,
+  "hostId": null,
+  "roles": {
+    "hq": {
+      "title": "Штаб",
+      "threadId": null,
+      "skill": ".agents/skills/smartnote-hq/SKILL.md"
+    },
+    "engineering": {
+      "title": "Разработка",
+      "threadId": null,
+      "skill": ".agents/skills/smartnote-engineering/SKILL.md"
+    },
+    "ux": {
+      "title": "UX/UI",
+      "threadId": null,
+      "skill": ".agents/skills/smartnote-ux/SKILL.md"
+    },
+    "research": {
+      "title": "Исследования и идеи",
+      "threadId": null,
+      "skill": ".agents/skills/smartnote-research/SKILL.md"
+    },
+    "vision": {
+      "title": "Видение продукта",
+      "threadId": null,
+      "skill": ".agents/skills/smartnote-vision/SKILL.md"
+    },
+    "tools": {
+      "title": "Внутренние инструменты",
+      "threadId": null,
+      "skill": ".agents/skills/smartnote-tools/SKILL.md"
+    }
+  }
+}
